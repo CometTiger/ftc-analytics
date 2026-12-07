@@ -31,12 +31,20 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+
 public class App extends Application {
 
     private final ObservableList<TeamStat> masterData = FXCollections.observableArrayList();
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private final Label statusLabel = new Label("Ready");
     private Timeline livePoller;
+
+    private static final String CURRENT_VERSION = "v1.0.0";
+    private static final String GITHUB_REPO = "YOUR_USERNAME/YOUR_PUBLIC_REPO";
+
 
     private ComboBox<Integer> seasonBox;
     private ComboBox<String> modeBox;
@@ -176,7 +184,11 @@ public class App extends Application {
         stage.setTitle("FTC Custom Analytics Dashboard");
         stage.setScene(scene);
         stage.show();
+        
+        // Check GitHub Releases in the background right after the window opens
+        checkForGitHubUpdates();
     }
+
 
     private void fetchAndCalculateData() {
         int season = seasonBox.getValue();
@@ -455,4 +467,85 @@ public class App extends Application {
         System.setProperty("java.net.preferIPv4Stack", "true");
         launch(args);
     }
+        private void checkForGitHubUpdates() {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("https://github.com" + GITHUB_REPO + "/releases/latest"))
+                .header("Accept", "application/vnd.github+json")
+                .GET()
+                .build();
+
+        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenApply(HttpResponse::body)
+                .thenAccept(body -> {
+                    JsonObject release = JsonParser.parseString(body).getAsJsonObject();
+                    if (!release.has("tag_name")) return;
+
+                    String latestTag = release.get("tag_name").getAsString();
+                    if (!latestTag.equalsIgnoreCase(CURRENT_VERSION)) {
+                        JsonArray assets = release.getAsJsonArray("assets");
+                        for (JsonElement el : assets) {
+                            JsonObject asset = el.getAsJsonObject();
+                            if (asset.get("name").getAsString().endsWith(".jar")) {
+                                String downloadUrl = asset.get("browser_download_url").getAsString();
+                                Platform.runLater(() -> promptAndInstallUpdate(latestTag, downloadUrl));
+                                break;
+                            }
+                        }
+                    }
+                })
+                .exceptionally(ex -> null); // Silently ignore if offline or no releases yet
+    }
+
+    private void promptAndInstallUpdate(String newVersion, String downloadUrl) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Update Available");
+        alert.setHeaderText("Version " + newVersion + " is available on GitHub!");
+        alert.setContentText("Download, install, and restart automatically?");
+
+        alert.showAndWait().ifPresent(response -> {
+            if (response == ButtonType.OK) {
+                statusLabel.setText("Downloading " + newVersion + "...");
+                try {
+                    Path currentJar = Paths.get(
+                        App.class.getProtectionDomain().getCodeSource().getLocation().toURI()
+                    );
+
+                    HttpClient redirectClient = HttpClient.newBuilder()
+                            .followRedirects(HttpClient.Redirect.NORMAL)
+                            .build();
+
+                    HttpRequest dlReq = HttpRequest.newBuilder().uri(URI.create(downloadUrl)).build();
+
+                    redirectClient.sendAsync(dlReq, HttpResponse.BodyHandlers.ofFile(currentJar))
+                            .thenRun(() -> Platform.runLater(() -> restartMacApp(currentJar)))
+                            .exceptionally(ex -> {
+                                Platform.runLater(() -> statusLabel.setText("Update failed: " + ex.getMessage()));
+                                return null;
+                            });
+                } catch (Exception e) {
+                    statusLabel.setText("Update failed: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    private void restartMacApp(Path jarPath) {
+        try {
+            Path appBundle = jarPath;
+            while (appBundle != null && !appBundle.toString().endsWith(".app")) {
+                appBundle = appBundle.getParent();
+            }
+
+            if (appBundle != null) {
+                new ProcessBuilder("open", "-n", appBundle.toAbsolutePath().toString()).start();
+                Platform.exit();
+                System.exit(0);
+            } else {
+                statusLabel.setText("Updated! Restart manually in VS Code.");
+            }
+        } catch (Exception e) {
+            statusLabel.setText("Restart failed: " + e.getMessage());
+        }
+    }
+
 }
