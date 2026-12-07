@@ -1,0 +1,68 @@
+/* Deep navy background matching the Robo Rankings hexagon interior */
+.root {
+    -fx-base: #0E1B2B;
+    -fx-background: #0B1522;
+    -fx-control-inner-background: #122236;
+    -fx-control-inner-background-alt: #0F1D2E;
+    -fx-accent: #16A3F8;
+    -fx-focus-color: #16A3F8;
+    -fx-faint-focus-color: rgba(22, 163, 248, 0.25);
+}
+
+/* Title gradient matching your logo text */
+.app-title {
+    -fx-font-size: 22px;
+    -fx-font-weight: bold;
+    -fx-text-fill: linear-gradient(to right, #26B7FF, #1474E8);
+}
+
+.app-subtitle {
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #4DB8FF;
+    -fx-padding: 4 0 0 4;
+}
+
+/* Tabs */
+.tab-pane .tab-header-area .tab-header-background {
+    -fx-background-color: #0B1522;
+}
+
+.tab-pane .tab:selected {
+    -fx-border-color: transparent transparent #16A3F8 transparent;
+    -fx-border-width: 0 0 3 0;
+}
+
+.tab-pane .tab:selected .tab-label {
+    -fx-text-fill: #38BDF8;
+    -fx-font-weight: bold;
+}
+
+/* Primary Action Buttons (Recalculate / Load) */
+.button {
+    -fx-background-color: linear-gradient(to bottom right, #18A8FA, #0A58CA);
+    -fx-text-fill: white;
+    -fx-font-weight: bold;
+    -fx-background-radius: 6;
+    -fx-border-color: #38BDF8;
+    -fx-border-radius: 6;
+    -fx-border-width: 0.5;
+}
+
+.button:hover {
+    -fx-background-color: linear-gradient(to bottom right, #38BDF8, #146CE0);
+}
+
+/* Table Header & Selection */
+.table-view .column-header-background {
+    -fx-background-color: #13253B;
+}
+
+.table-view .column-header .label {
+    -fx-text-fill: #7CC8FF;
+    -fx-font-weight: bold;
+}
+
+.table-row-cell:selected {
+    -fx-background-color: rgba(22, 163, 248, 0.32);
+}

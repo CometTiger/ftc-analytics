@@ -1,2 +1,4 @@
-com/example/App$TeamStat.class
 com/example/App.class
+com/example/Launcher.class
+com/example/RatingEngine.class
+com/example/RatingEngine$TeamStat.class

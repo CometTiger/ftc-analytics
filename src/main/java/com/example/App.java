@@ -1,6 +1,7 @@
 package com.example;
 
 import atlantafx.base.theme.PrimerDark;
+import com.example.RatingEngine.TeamStat;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -9,522 +10,637 @@ import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.beans.property.*;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
 import javafx.collections.transformation.SortedList;
 import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
 import javafx.util.Duration;
-import org.apache.commons.math3.linear.*;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
-import java.nio.file.Path;
-import java.nio.file.Paths;
-
-
 public class App extends Application {
 
-    private final ObservableList<TeamStat> masterData = FXCollections.observableArrayList();
+    private static final String CURRENT_VERSION = "v0.1.0";
+    private static final String GITHUB_REPO = "CometTiger/ftc-analytics";
+
+    private static final String GRAPHQL_URL = "https://" + "api.ftcscout.org" + "/graphql";
+    private static final String REST_EVENTS_URL = "https://" + "api.ftcscout.org" + "/rest/v1/events/";
+
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private final Label statusLabel = new Label("Ready");
+
+    private final ObservableList<TeamStat> globalData = FXCollections.observableArrayList();
+    private ComboBox<Integer> globalSeasonBox;
+    private ComboBox<String> countryBox;
+    private ComboBox<String> regionBox;
+    private Spinner<Integer> minMatchesSpinner;
+    private TextField globalSearchField;
+
+    private final ObservableList<TeamStat> eventData = FXCollections.observableArrayList();
     private Timeline livePoller;
-
-    private static final String CURRENT_VERSION = "v1.0.0";
-    private static final String GITHUB_REPO = "YOUR_USERNAME/YOUR_PUBLIC_REPO";
-
-
-    private ComboBox<Integer> seasonBox;
+    private ComboBox<Integer> eventSeasonBox;
     private ComboBox<String> modeBox;
     private TextField lookupField;
-    private TableColumn<TeamStat, String> nameCol;
-    private TableColumn<TeamStat, Number> rawCol;
+    private TableColumn<TeamStat, String> eventNameCol;
+    private TableColumn<TeamStat, Number> eventRawCol;
+
+    private static final Map<String, List<String>> COUNTRY_REGIONS = new LinkedHashMap<>();
+    static {
+        COUNTRY_REGIONS.put("All Countries", List.of("All Regions"));
+        COUNTRY_REGIONS.put("USA", List.of(
+            "All Regions", "USAK", "USAL", "USAR", "USAZ", "USCA", "USCO", "USCT",
+            "USDE", "USFL", "USGA", "USHI", "USIA", "USID", "USIL", "USIN", "USKS",
+            "USKY", "USLA", "USMA", "USMD", "USME", "USMI", "USMN", "USMO", "USMS",
+            "USMT", "USNC", "USND", "USNE", "USNH", "USNJ", "USNM", "USNV", "USNY",
+            "USOH", "USOK", "USOR", "USPA", "USRI", "USSC", "USSD", "USTN", "USTX",
+            "USUT", "USVA", "USVT", "USWA", "USWI", "USWV", "USWY"
+        ));
+        COUNTRY_REGIONS.put("Canada", List.of("All Regions", "CAAB", "CABC", "CAON", "CAQC"));
+        COUNTRY_REGIONS.put("Romania", List.of("All Regions", "RO"));
+        COUNTRY_REGIONS.put("Israel", List.of("All Regions", "IL"));
+        COUNTRY_REGIONS.put("Australia", List.of("All Regions", "AU"));
+        COUNTRY_REGIONS.put("Mexico", List.of("All Regions", "MX"));
+        COUNTRY_REGIONS.put("United Kingdom", List.of("All Regions", "GB"));
+        COUNTRY_REGIONS.put("Netherlands", List.of("All Regions", "NL"));
+        COUNTRY_REGIONS.put("India", List.of("All Regions", "IN"));
+    }
 
     @Override
     public void start(Stage stage) {
         Application.setUserAgentStylesheet(new PrimerDark().getUserAgentStylesheet());
 
-        // 1. Top Header & Live Toggle
-        Label titleLabel = new Label("FTC Analytics");
-        titleLabel.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
+        Label titleLabel = new Label("Robo Rankings");
+        titleLabel.getStyleClass().add("app-title");
 
+        Label subTitleLabel = new Label("For FTC");
+        subTitleLabel.getStyleClass().add("app-subtitle");
+        titleLabel.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
+        subTitleLabel.setStyle("-fx-font-size: 13px; -fx-font-weight: normal;");
+
+        Region headerSpacer = new Region();
+        HBox.setHgrow(headerSpacer, Priority.ALWAYS);
+
+        HBox topHeader = new HBox(12, titleLabel, headerSpacer, statusLabel);
+        topHeader.setAlignment(Pos.CENTER_LEFT);
+
+        TabPane tabPane = new TabPane();
+        tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+
+        Tab globalTab = new Tab("Global & Regional Rankings", buildGlobalTab());
+        Tab eventTab = new Tab("Event & Team Lookup", buildEventTab());
+        tabPane.getTabs().addAll(globalTab, eventTab);
+
+        tabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
+            if (newTab == globalTab && livePoller != null) livePoller.stop();
+            else if (newTab == eventTab && livePoller != null) livePoller.play();
+        });
+
+        VBox root = new VBox(12, topHeader, tabPane);
+        root.setPadding(new Insets(16));
+        VBox.setVgrow(tabPane, Priority.ALWAYS);
+
+        fetchGlobalRankings();
+
+        Scene scene = new Scene(root, 1060, 680);
+        scene.getStylesheets().add(Objects.requireNonNull(getClass().getResource("/style.css")).toExternalForm());
+        stage.getIcons().add(new javafx.scene.image.Image(Objects.requireNonNull(getClass().getResourceAsStream("/logo.png"))));
+        stage.setTitle("Robo Rankings For FTC");
+        stage.setScene(scene);
+        stage.show();
+
+        checkForGitHubUpdates();
+    }
+
+    private VBox buildGlobalTab() {
+        globalSeasonBox = new ComboBox<>(FXCollections.observableArrayList(2026, 2025, 2024, 2023));
+        globalSeasonBox.setValue(2026);
+        globalSeasonBox.setOnAction(e -> fetchGlobalRankings());
+
+        countryBox = new ComboBox<>(FXCollections.observableArrayList(COUNTRY_REGIONS.keySet()));
+        countryBox.setValue("All Countries");
+
+        regionBox = new ComboBox<>(FXCollections.observableArrayList(COUNTRY_REGIONS.get("All Countries")));
+        regionBox.setValue("All Regions");
+
+        FilteredList<TeamStat> filteredGlobal = new FilteredList<>(globalData, p -> true);
+
+        globalSearchField = new TextField();
+        globalSearchField.setPromptText("Search team # or name...");
+        globalSearchField.setPrefWidth(210);
+
+        minMatchesSpinner = new Spinner<>(1, 50, 3);
+        minMatchesSpinner.setPrefWidth(75);
+
+        Runnable applyGlobalFilters = () -> {
+            String query = globalSearchField.getText() == null ? "" : globalSearchField.getText().toLowerCase().trim();
+            String selCountry = countryBox.getValue();
+            String selRegion = regionBox.getValue();
+            int minMatches = minMatchesSpinner.getValue();
+
+            filteredGlobal.setPredicate(team -> {
+                if (team.rawMetricProperty().get() < minMatches) return false;
+                if (selCountry != null && !"All Countries".equals(selCountry)
+                        && !selCountry.equalsIgnoreCase(team.countryProperty().get())) return false;
+                if (selRegion != null && !"All Regions".equals(selRegion)
+                        && !selRegion.equalsIgnoreCase(team.regionProperty().get())) return false;
+                return query.isEmpty()
+                    || String.valueOf(team.numberProperty().get()).contains(query)
+                    || team.nameProperty().get().toLowerCase().contains(query);
+            });
+            List<TeamStat> sortedCopy = new ArrayList<>(filteredGlobal);
+            sortedCopy.sort((a, b) -> Double.compare(b.calculatedRatingProperty().get(), a.calculatedRatingProperty().get()));
+            for (int i = 0; i < sortedCopy.size(); i++) sortedCopy.get(i).rankProperty().set(i + 1);
+        };
+
+        countryBox.setOnAction(e -> {
+            regionBox.setItems(FXCollections.observableArrayList(COUNTRY_REGIONS.getOrDefault(countryBox.getValue(), List.of("All Regions"))));
+            regionBox.setValue("All Regions");
+            applyGlobalFilters.run();
+        });
+        regionBox.setOnAction(e -> {
+            applyGlobalFilters.run();
+            fetchGlobalRankings();
+        });
+        globalSearchField.textProperty().addListener((obs, o, n) -> applyGlobalFilters.run());
+        minMatchesSpinner.valueProperty().addListener((obs, o, n) -> applyGlobalFilters.run());
+
+        Button refreshGlobalBtn = new Button("Recalculate Season");
+        refreshGlobalBtn.setOnAction(e -> fetchGlobalRankings());
+
+        HBox controlsBar = new HBox(10,
+            globalSeasonBox, countryBox, regionBox,
+            new Separator(Orientation.VERTICAL),
+            new Label("Min Matches:"), minMatchesSpinner,
+            new Separator(Orientation.VERTICAL),
+            globalSearchField, refreshGlobalBtn
+        );
+        controlsBar.setAlignment(Pos.CENTER_LEFT);
+        controlsBar.setPadding(new Insets(10, 0, 4, 0));
+
+        TableView<TeamStat> table = createStatsTable(filteredGlobal, true);
+        VBox box = new VBox(10, controlsBar, table);
+        VBox.setVgrow(table, Priority.ALWAYS);
+        return box;
+    }
+
+    private void fetchGlobalRankings() {
+        int season = globalSeasonBox.getValue();
+        String selRegion = regionBox != null ? regionBox.getValue() : "All Regions";
+        String regionArg = (selRegion != null && !"All Regions".equals(selRegion))
+                ? ", region: " + selRegion
+                : "";
+
+        Platform.runLater(() -> statusLabel.setText("Fetching " + season + " teams & event list..."));
+
+        // Step 1: One fast GraphQL call for all team names/countries + played event codes (no nested matches = no complexity cap!)
+        String metaQuery = String.format(
+            "{\"query\":\"query { teamsSearch(limit: 15000) { number name location { country } } eventsSearch(season: %d, hasMatches: true, limit: 2000%s) { code regionCode } }\"}",
+            season, regionArg
+        );
+
+        HttpRequest metaReq = HttpRequest.newBuilder()
+                .uri(URI.create(GRAPHQL_URL))
+                .header("Content-Type", "application/json")
+                .timeout(java.time.Duration.ofSeconds(25))
+                .POST(HttpRequest.BodyPublishers.ofString(metaQuery))
+                .build();
+
+        httpClient.sendAsync(metaReq, HttpResponse.BodyHandlers.ofString())
+                .thenApply(HttpResponse::body)
+                .thenAccept(body -> {
+                    JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+                    if (!root.has("data") || root.get("data").isJsonNull()) {
+                        Platform.runLater(() -> statusLabel.setText("Could not load metadata"));
+                        return;
+                    }
+                    JsonObject data = root.getAsJsonObject("data");
+
+                    // Map all team numbers -> real names & countries
+                    Map<Integer, String> allTeamNames = new HashMap<>();
+                    Map<Integer, String> allTeamCountries = new HashMap<>();
+                    if (data.has("teamsSearch") && !data.get("teamsSearch").isJsonNull()) {
+                        for (JsonElement el : data.getAsJsonArray("teamsSearch")) {
+                            JsonObject t = el.getAsJsonObject();
+                            int num = t.get("number").getAsInt();
+                            if (t.has("name") && !t.get("name").isJsonNull()) {
+                                allTeamNames.put(num, t.get("name").getAsString());
+                            }
+                            if (t.has("location") && !t.get("location").isJsonNull()) {
+                                JsonObject loc = t.getAsJsonObject("location");
+                                if (loc.has("country") && !loc.get("country").isJsonNull()) {
+                                    allTeamCountries.put(num, loc.get("country").getAsString());
+                                }
+                            }
+                        }
+                    }
+
+                    JsonArray events = data.getAsJsonArray("eventsSearch");
+                    List<String> codes = new ArrayList<>();
+                    Map<String, String> eventRegionMap = new HashMap<>();
+                    for (JsonElement el : events) {
+                        JsonObject ev = el.getAsJsonObject();
+                        String c = ev.get("code").getAsString();
+                        codes.add(c);
+                        if (ev.has("regionCode") && !ev.get("regionCode").isJsonNull()) {
+                            eventRegionMap.put(c, ev.get("regionCode").getAsString());
+                        }
+                    }
+
+                    // Step 2: Fetch matches from each event via fast REST endpoints in parallel
+                    int total = codes.size();
+                    java.util.concurrent.atomic.AtomicInteger doneCount = new java.util.concurrent.atomic.AtomicInteger(0);
+                    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(16);
+
+                    Map<Integer, String> activeNames = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+                    Map<Integer, String> activeCountries = java.util.Collections.synchronizedMap(new HashMap<>());
+                    Map<Integer, String> activeRegions = java.util.Collections.synchronizedMap(new HashMap<>());
+                    List<JsonElement> matchList = java.util.Collections.synchronizedList(new ArrayList<>());
+
+                    List<java.util.concurrent.CompletableFuture<Void>> tasks = new ArrayList<>();
+                    for (String code : codes) {
+                        tasks.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
+                            try {
+                                HttpRequest mReq = HttpRequest.newBuilder()
+                                        .uri(URI.create(REST_EVENTS_URL + season + "/" + code + "/matches"))
+                                        .timeout(java.time.Duration.ofSeconds(15))
+                                        .GET().build();
+                                String mBody = httpClient.send(mReq, HttpResponse.BodyHandlers.ofString()).body();
+                                String evReg = eventRegionMap.getOrDefault(code, "");
+
+                                for (JsonElement el : JsonParser.parseString(mBody).getAsJsonArray()) {
+                                    matchList.add(el);
+                                    JsonObject m = el.getAsJsonObject();
+                                    if (m.has("teams") && !m.get("teams").isJsonNull()) {
+                                        for (JsonElement mtEl : m.getAsJsonArray("teams")) {
+                                            int num = mtEl.getAsJsonObject().get("teamNumber").getAsInt();
+                                            activeNames.putIfAbsent(num, allTeamNames.getOrDefault(num, "Team " + num));
+                                            if (allTeamCountries.containsKey(num)) activeCountries.put(num, allTeamCountries.get(num));
+                                            if (!evReg.isEmpty()) activeRegions.put(num, evReg);
+                                        }
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            } finally {
+                                int d = doneCount.incrementAndGet();
+                                if (d % 15 == 0 || d == total) {
+                                    Platform.runLater(() -> statusLabel.setText("Loaded " + d + " / " + total + " events..."));
+                                }
+                            }
+                        }, pool));
+                    }
+
+                    java.util.concurrent.CompletableFuture.allOf(tasks.toArray(new java.util.concurrent.CompletableFuture[0]))
+                            .thenRun(() -> {
+                                pool.shutdown();
+                                fillMissingTeamNames(activeNames, activeCountries);
+                                Platform.runLater(() -> statusLabel.setText("Solving " + activeNames.size() + " teams..."));
+                                JsonArray allMatches = new JsonArray();
+                                for (JsonElement m : matchList) allMatches.add(m);
+
+                                List<TeamStat> results = RatingEngine.solveOpponentAdjustedRatings(
+                                    activeNames, activeCountries, activeRegions, allMatches, 0.25
+                                );
+                                Platform.runLater(() -> {
+                                    globalData.setAll(results);
+                                    int curMin = minMatchesSpinner.getValue();
+                                    minMatchesSpinner.getValueFactory().setValue(curMin == 1 ? 2 : 1);
+                                    minMatchesSpinner.getValueFactory().setValue(curMin);
+                                    String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+                                    statusLabel.setText("Solved at " + time + " (" + results.size() + " teams)");
+                                });
+                            });
+                })
+                .exceptionally(ex -> {
+                    Platform.runLater(() -> statusLabel.setText("Global error: " + ex.getMessage()));
+                    return null;
+                });
+    }
+
+    private VBox buildEventTab() {
         ToggleButton liveToggle = new ToggleButton("● Live Auto-Refresh (15s)");
         liveToggle.setSelected(true);
         liveToggle.setOnAction(e -> {
-            if (liveToggle.isSelected()) {
-                livePoller.play();
-                fetchAndCalculateData();
-            } else {
-                livePoller.stop();
-                statusLabel.setText("Live refresh paused");
-            }
+            if (liveToggle.isSelected()) { livePoller.play(); fetchEventOrTeamData(); }
+            else { livePoller.stop(); statusLabel.setText("Live refresh paused"); }
         });
 
         Button refreshNowBtn = new Button("Refresh Now");
-        refreshNowBtn.setOnAction(e -> fetchAndCalculateData());
+        refreshNowBtn.setOnAction(e -> fetchEventOrTeamData());
 
-        Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
-
-        HBox headerBar = new HBox(12, titleLabel, spacer, statusLabel, liveToggle, refreshNowBtn);
-        headerBar.setAlignment(Pos.CENTER_LEFT);
-
-        // 2. Season Dropdown, Event/Team Lookup & Table Filter Bar
-        seasonBox = new ComboBox<>(FXCollections.observableArrayList(2026, 2025, 2024, 2023));
-        seasonBox.setValue(2026);
-        seasonBox.setOnAction(e -> fetchAndCalculateData());
+        eventSeasonBox = new ComboBox<>(FXCollections.observableArrayList(2026, 2025, 2024, 2023));
+        eventSeasonBox.setValue(2026);
+        eventSeasonBox.setOnAction(e -> fetchEventOrTeamData());
 
         modeBox = new ComboBox<>(FXCollections.observableArrayList("Event Code", "Team #"));
         modeBox.setValue("Event Code");
         modeBox.setOnAction(e -> {
             if ("Event Code".equals(modeBox.getValue())) {
-                lookupField.setPromptText("e.g. USMNMGQ1");
                 lookupField.setText("USMNMGQ1");
-                nameCol.setText("Team Name");
-                rawCol.setText("Matches");
+                eventNameCol.setText("Team Name");
+                eventRawCol.setText("Matches");
             } else {
-                lookupField.setPromptText("e.g. 7289");
                 lookupField.setText("7289");
-                nameCol.setText("Event Name");
-                rawCol.setText("Event Rank");
+                eventNameCol.setText("Event Name");
+                eventRawCol.setText("Event Rank");
             }
-            fetchAndCalculateData();
+            fetchEventOrTeamData();
         });
 
         lookupField = new TextField("USMNMGQ1");
-        lookupField.setPrefWidth(150);
-        lookupField.setOnAction(e -> fetchAndCalculateData());
+        lookupField.setPrefWidth(140);
+        lookupField.setOnAction(e -> fetchEventOrTeamData());
 
         Button loadBtn = new Button("Load");
-        loadBtn.setOnAction(e -> fetchAndCalculateData());
-
-        Separator sep = new Separator(javafx.geometry.Orientation.VERTICAL);
+        loadBtn.setOnAction(e -> fetchEventOrTeamData());
 
         TextField filterField = new TextField();
         filterField.setPromptText("Filter displayed rows...");
-        filterField.setPrefWidth(220);
+        filterField.setPrefWidth(200);
 
-        FilteredList<TeamStat> filteredData = new FilteredList<>(masterData, p -> true);
+        FilteredList<TeamStat> filteredEvent = new FilteredList<>(eventData, p -> true);
         filterField.textProperty().addListener((obs, oldVal, newVal) -> {
-            String query = newVal == null ? "" : newVal.toLowerCase().trim();
-            filteredData.setPredicate(team ->
-                query.isEmpty() ||
-                String.valueOf(team.numberProperty().get()).contains(query) ||
-                team.nameProperty().get().toLowerCase().contains(query)
-            );
+            String q = newVal == null ? "" : newVal.toLowerCase().trim();
+            filteredEvent.setPredicate(t -> q.isEmpty() || String.valueOf(t.numberProperty().get()).contains(q) || t.nameProperty().get().toLowerCase().contains(q));
         });
 
-        HBox filterBar = new HBox(10, seasonBox, modeBox, lookupField, loadBtn, sep, filterField);
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        HBox filterBar = new HBox(10, eventSeasonBox, modeBox, lookupField, loadBtn, new Separator(Orientation.VERTICAL), filterField, spacer, liveToggle, refreshNowBtn);
         filterBar.setAlignment(Pos.CENTER_LEFT);
+        filterBar.setPadding(new Insets(10, 0, 4, 0));
 
-        // 3. Leaderboard TableView
-        TableView<TeamStat> table = new TableView<>();
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-
-        TableColumn<TeamStat, Number> rankCol = new TableColumn<>("Rank");
-        rankCol.setCellValueFactory(data -> data.getValue().rankProperty());
-        rankCol.setMaxWidth(70);
-
-        TableColumn<TeamStat, Number> numberCol = new TableColumn<>("Team #");
-        numberCol.setCellValueFactory(data -> data.getValue().numberProperty());
-        numberCol.setMaxWidth(95);
-
-        nameCol = new TableColumn<>("Team Name");
-        nameCol.setCellValueFactory(data -> data.getValue().nameProperty());
-
-        rawCol = new TableColumn<>("Matches");
-        rawCol.setCellValueFactory(data -> data.getValue().rawMetricProperty());
-        rawCol.setMaxWidth(95);
-
-        TableColumn<TeamStat, Number> calcCol = new TableColumn<>("npOPR");
-        calcCol.setCellValueFactory(data -> data.getValue().calculatedRatingProperty());
-        calcCol.setSortType(TableColumn.SortType.DESCENDING);
-        calcCol.setMaxWidth(100);
-
-        TableColumn<TeamStat, Number> dprCol = new TableColumn<>("DPR");
-        dprCol.setCellValueFactory(data -> data.getValue().dprProperty());
-        dprCol.setMaxWidth(100);
-
-        TableColumn<TeamStat, Number> ccwmCol = new TableColumn<>("CCWM");
-        ccwmCol.setCellValueFactory(data -> data.getValue().ccwmProperty());
-        ccwmCol.setMaxWidth(100);
-
-        table.getColumns().addAll(rankCol, numberCol, nameCol, rawCol, calcCol, dprCol, ccwmCol);
-
-        SortedList<TeamStat> sortedData = new SortedList<>(filteredData);
-        sortedData.comparatorProperty().bind(table.comparatorProperty());
-        table.setItems(sortedData);
-        table.getSortOrder().add(calcCol);
-
-        // 4. Main Layout Container
-        VBox root = new VBox(14, headerBar, filterBar, table);
-        root.setPadding(new Insets(18));
-        VBox.setVgrow(table, Priority.ALWAYS);
-
-        // 5. Setup Live Background Polling
-        livePoller = new Timeline(new KeyFrame(Duration.seconds(15), e -> fetchAndCalculateData()));
+        TableView<TeamStat> table = createStatsTable(filteredEvent, false);
+        livePoller = new Timeline(new KeyFrame(Duration.seconds(15), e -> fetchEventOrTeamData()));
         livePoller.setCycleCount(Timeline.INDEFINITE);
-        livePoller.play();
+        fetchEventOrTeamData();
 
-        fetchAndCalculateData();
-
-        Scene scene = new Scene(root, 1020, 640);
-        stage.setTitle("FTC Custom Analytics Dashboard");
-        stage.setScene(scene);
-        stage.show();
-        
-        // Check GitHub Releases in the background right after the window opens
-        checkForGitHubUpdates();
+        VBox box = new VBox(10, filterBar, table);
+        VBox.setVgrow(table, Priority.ALWAYS);
+        return box;
     }
 
-
-    private void fetchAndCalculateData() {
-        int season = seasonBox.getValue();
+    private void fetchEventOrTeamData() {
+        int season = eventSeasonBox.getValue();
         String mode = modeBox.getValue();
         String input = lookupField.getText() == null ? "" : lookupField.getText().trim().toUpperCase();
-
-        if (input.isEmpty()) {
-            statusLabel.setText("Enter an event code or team #");
-            return;
-        }
+        if (input.isEmpty()) return;
 
         Platform.runLater(() -> statusLabel.setText("Fetching " + season + " " + input + "..."));
 
-        String graphqlQuery;
         if ("Event Code".equals(mode)) {
-            graphqlQuery = String.format(
-                "{\"query\":\"query { eventByCode(season: %d, code: \\\"%s\\\") { teams { teamNumber team { name } } matches { hasBeenPlayed tournamentLevel scores { ... on MatchScores%d { red { totalPointsNp } blue { totalPointsNp } } } teams { alliance station teamNumber } } } }\"}",
-                season, input, season
+            // 1. Fetch team names via the exact GraphQL fields that already worked for USMNMGQ1
+            String teamsQuery = String.format(
+                "{\"query\":\"query { eventByCode(season: %d, code: \\\"%s\\\") { regionCode teams { teamNumber team { name } } } }\"}",
+                season, input
             );
-        } else {
-            int teamNum;
-            try {
-                teamNum = Integer.parseInt(input);
-            } catch (NumberFormatException ex) {
-                Platform.runLater(() -> statusLabel.setText("Team # must be digits only"));
-                return;
-            }
-            graphqlQuery = String.format(
-                "{\"query\":\"query { teamByNumber(number: %d) { events(season: %d) { eventCode event { name } stats { ... on TeamEventStats%d { rank opr { totalPointsNp } dpr { totalPointsNp } } } } } }\"}",
-                teamNum, season, season
-            );
-        }
+            HttpRequest tReq = HttpRequest.newBuilder()
+                    .uri(URI.create(GRAPHQL_URL))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(teamsQuery))
+                    .build();
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://api.ftcscout.org/graphql"))
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(graphqlQuery))
-                .build();
+            // 2. Fetch matches via REST endpoint (handled cleanly by RatingEngine.extractNpScore)
+            HttpRequest mReq = HttpRequest.newBuilder()
+                    .uri(URI.create(REST_EVENTS_URL + season + "/" + input + "/matches"))
+                    .GET()
+                    .build();
 
-        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenApply(response -> {
-                    if (response.statusCode() != 200) {
-                        throw new RuntimeException("HTTP " + response.statusCode());
+            var teamsFuture = httpClient.sendAsync(tReq, HttpResponse.BodyHandlers.ofString()).thenApply(HttpResponse::body);
+            var matchesFuture = httpClient.sendAsync(mReq, HttpResponse.BodyHandlers.ofString()).thenApply(HttpResponse::body);
+
+            teamsFuture.thenCombine(matchesFuture, (tBody, mBody) -> {
+                JsonObject root = JsonParser.parseString(tBody).getAsJsonObject();
+                JsonObject data = root.getAsJsonObject("data");
+                if (data == null || !data.has("eventByCode") || data.get("eventByCode").isJsonNull()) {
+                    return new ArrayList<TeamStat>();
+                }
+                JsonObject ev = data.getAsJsonObject("eventByCode");
+                String evRegion = ev.has("regionCode") && !ev.get("regionCode").isJsonNull() ? ev.get("regionCode").getAsString() : "";
+
+                Map<Integer, String> names = new LinkedHashMap<>();
+                Map<Integer, String> countries = new HashMap<>();
+                Map<Integer, String> regions = new HashMap<>();
+
+                for (JsonElement el : ev.getAsJsonArray("teams")) {
+                    JsonObject t = el.getAsJsonObject();
+                    int num = t.get("teamNumber").getAsInt();
+                    String name = "Team " + num;
+                    if (t.has("team") && !t.get("team").isJsonNull() && t.getAsJsonObject("team").has("name")) {
+                        name = t.getAsJsonObject("team").get("name").getAsString();
                     }
-                    return response.body();
-                })
-                .thenApply(body -> parseAndCompute(body, mode, input))
-                .thenAccept(results -> Platform.runLater(() -> {
-                    masterData.setAll(results);
-                    String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
-                    statusLabel.setText("Updated " + time + " (" + results.size() + " rows)");
-                }))
-                .exceptionally(ex -> {
-                    Platform.runLater(() -> statusLabel.setText("Error: " + ex.getMessage()));
-                    return null;
-                });
+                    names.put(num, name);
+                    regions.put(num, evRegion);
+                }
+
+                JsonArray matchesArr = mBody.trim().startsWith("[")
+                        ? JsonParser.parseString(mBody).getAsJsonArray()
+                        : new JsonArray();
+
+                return RatingEngine.solveOpponentAdjustedRatings(names, countries, regions, matchesArr, 0.05);
+            }).thenAccept(results -> Platform.runLater(() -> {
+                eventData.setAll(results);
+                statusLabel.setText("Updated " + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + " (" + results.size() + " rows)");
+            })).exceptionally(ex -> {
+                Platform.runLater(() -> statusLabel.setText("Error: " + ex.getMessage()));
+                return null;
+            });
+
+        } else {
+            String graphqlQuery = String.format(
+                "{\"query\":\"query { teamByNumber(number: %s) { events(season: %d) { eventCode event { name } stats { ... on TeamEventStats%d { rank opr { totalPointsNp } dpr { totalPointsNp } } } } } }\"}",
+                input, season, season
+            );
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(GRAPHQL_URL))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(graphqlQuery))
+                    .build();
+
+            httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                    .thenApply(HttpResponse::body)
+                    .thenApply(body -> {
+                        List<TeamStat> history = new ArrayList<>();
+                        JsonObject data = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("data");
+                        if (data == null || !data.has("teamByNumber") || data.get("teamByNumber").isJsonNull()) return history;
+                        int teamNum = Integer.parseInt(input);
+                        for (JsonElement el : data.getAsJsonObject("teamByNumber").getAsJsonArray("events")) {
+                            JsonObject entry = el.getAsJsonObject();
+                            String label = entry.get("eventCode").getAsString();
+                            if (entry.has("event") && !entry.get("event").isJsonNull() && entry.getAsJsonObject("event").has("name")) {
+                                label = entry.getAsJsonObject("event").get("name").getAsString() + " (" + label + ")";
+                            }
+                            int rank = 0; double opr = 0.0, dpr = 0.0;
+                            if (entry.has("stats") && !entry.get("stats").isJsonNull()) {
+                                JsonObject stats = entry.getAsJsonObject("stats");
+                                rank = stats.has("rank") && !stats.get("rank").isJsonNull() ? stats.get("rank").getAsInt() : 0;
+                                if (stats.has("opr") && !stats.get("opr").isJsonNull()) opr = Math.round(stats.getAsJsonObject("opr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
+                                if (stats.has("dpr") && !stats.get("dpr").isJsonNull()) dpr = Math.round(stats.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
+                            }
+                            history.add(new TeamStat(rank, teamNum, label, "", "", rank, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
+                        }
+                        return history;
+                    })
+                    .thenAccept(results -> Platform.runLater(() -> {
+                        eventData.setAll(results);
+                        statusLabel.setText("Updated " + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + " (" + results.size() + " rows)");
+                    }))
+                    .exceptionally(ex -> { Platform.runLater(() -> statusLabel.setText("Error: " + ex.getMessage())); return null; });
+        }
     }
 
-    private List<TeamStat> parseAndCompute(String jsonBody, String mode, String input) {
+    private List<TeamStat> parseEventOrTeam(String jsonBody, String mode, String input) {
         JsonObject root = JsonParser.parseString(jsonBody).getAsJsonObject();
+        if (!root.has("data") || root.get("data").isJsonNull()) {
+            String err = root.has("errors") ? root.get("errors").toString() : "Empty API response";
+            throw new RuntimeException(err);
+        }
         JsonObject data = root.getAsJsonObject("data");
 
         if ("Event Code".equals(mode)) {
-            if (data.get("eventByCode").isJsonNull()) return new ArrayList<>();
-            JsonObject eventObj = data.getAsJsonObject("eventByCode");
-            return calculateCustomRatings(eventObj);
-        } else {
-            List<TeamStat> history = new ArrayList<>();
-            if (data.get("teamByNumber").isJsonNull()) return history;
-            int teamNum = Integer.parseInt(input);
-            JsonArray events = data.getAsJsonObject("teamByNumber").getAsJsonArray("events");
+            if (!data.has("eventByCode") || data.get("eventByCode").isJsonNull()) return new ArrayList<>();
+            JsonObject ev = data.getAsJsonObject("eventByCode");
+            String fallbackRegion = ev.has("regionCode") && !ev.get("regionCode").isJsonNull() ? ev.get("regionCode").getAsString() : "";
+            Map<Integer, String> names = new LinkedHashMap<>(), countries = new HashMap<>(), regions = new HashMap<>();
 
-            for (JsonElement el : events) {
-                JsonObject entry = el.getAsJsonObject();
-                String eventLabel = entry.get("eventCode").getAsString();
-                if (entry.has("event") && !entry.get("event").isJsonNull()) {
-                    JsonObject evObj = entry.getAsJsonObject("event");
-                    if (evObj.has("name") && !evObj.get("name").isJsonNull()) {
-                        eventLabel = evObj.get("name").getAsString() + " (" + eventLabel + ")";
+            for (JsonElement el : ev.getAsJsonArray("teams")) {
+                JsonObject t = el.getAsJsonObject();
+                int num = t.get("teamNumber").getAsInt();
+                String name = "Team " + num, country = "";
+                if (t.has("team") && !t.get("team").isJsonNull()) {
+                    JsonObject info = t.getAsJsonObject("team");
+                    if (info.has("name") && !info.get("name").isJsonNull()) name = info.get("name").getAsString();
+                    if (info.has("location") && !info.get("location").isJsonNull()) {
+                        JsonObject loc = info.getAsJsonObject("location");
+                        if (loc.has("country") && !loc.get("country").isJsonNull()) country = loc.get("country").getAsString();
                     }
                 }
-                int rank = 0;
-                double npOpr = 0.0;
-                double npDpr = 0.0;
+                names.put(num, name);
+                countries.put(num, country);
+                regions.put(num, fallbackRegion);
+            }
+            return RatingEngine.solveOpponentAdjustedRatings(names, countries, regions, ev.getAsJsonArray("matches"), 0.05);
+        } else {
+            List<TeamStat> history = new ArrayList<>();
+            if (!data.has("teamByNumber") || data.get("teamByNumber").isJsonNull()) return history;
+            int teamNum = Integer.parseInt(input);
+            for (JsonElement el : data.getAsJsonObject("teamByNumber").getAsJsonArray("events")) {
+                JsonObject entry = el.getAsJsonObject();
+                String label = entry.get("eventCode").getAsString();
+                if (entry.has("event") && !entry.get("event").isJsonNull() && entry.getAsJsonObject("event").has("name")) {
+                    label = entry.getAsJsonObject("event").get("name").getAsString() + " (" + label + ")";
+                }
+                int rank = 0; double opr = 0.0, dpr = 0.0;
                 if (entry.has("stats") && !entry.get("stats").isJsonNull()) {
                     JsonObject stats = entry.getAsJsonObject("stats");
                     rank = stats.has("rank") && !stats.get("rank").isJsonNull() ? stats.get("rank").getAsInt() : 0;
-                    if (stats.has("opr") && !stats.get("opr").isJsonNull()) {
-                        npOpr = Math.round(stats.getAsJsonObject("opr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
-                    }
-                    if (stats.has("dpr") && !stats.get("dpr").isJsonNull()) {
-                        npDpr = Math.round(stats.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
-                    }
+                    if (stats.has("opr") && !stats.get("opr").isJsonNull()) opr = Math.round(stats.getAsJsonObject("opr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
+                    if (stats.has("dpr") && !stats.get("dpr").isJsonNull()) dpr = Math.round(stats.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                 }
-                double ccwm = Math.round((npOpr - npDpr) * 10.0) / 10.0;
-                history.add(new TeamStat(rank, teamNum, eventLabel, rank, npOpr, npDpr, ccwm));
+                history.add(new TeamStat(rank, teamNum, label, "", "", rank, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
             }
             return history;
         }
     }
 
-    /**
-     * INDEPENDENT OPR, DPR & CCWM SOLVER
-     * Customize your rating formulas right here!
-     */
-        private List<TeamStat> calculateCustomRatings(JsonObject eventObj) {
-        Map<Integer, String> teamNames = new LinkedHashMap<>();
-        JsonArray teamsArr = eventObj.getAsJsonArray("teams");
-        for (JsonElement el : teamsArr) {
-            JsonObject t = el.getAsJsonObject();
-            int num = t.get("teamNumber").getAsInt();
-            String name = "Team " + num;
-            if (t.has("team") && !t.get("team").isJsonNull() && t.getAsJsonObject("team").has("name")) {
-                name = t.getAsJsonObject("team").get("name").getAsString();
-            }
-            teamNames.put(num, name);
+    private TableView<TeamStat> createStatsTable(FilteredList<TeamStat> filteredList, boolean includeRegionCol) {
+        TableView<TeamStat> table = new TableView<>();
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+        TableColumn<TeamStat, Number> rankCol = new TableColumn<>("Rank");
+        rankCol.setCellValueFactory(d -> d.getValue().rankProperty());
+        rankCol.setMaxWidth(65);
+
+        TableColumn<TeamStat, Number> numberCol = new TableColumn<>("Team #");
+        numberCol.setCellValueFactory(d -> d.getValue().numberProperty());
+        numberCol.setMaxWidth(90);
+
+        TableColumn<TeamStat, String> nameCol = new TableColumn<>("Team Name");
+        nameCol.setCellValueFactory(d -> d.getValue().nameProperty());
+
+        TableColumn<TeamStat, Number> rawCol = new TableColumn<>("Matches");
+        rawCol.setCellValueFactory(d -> d.getValue().rawMetricProperty());
+        rawCol.setMaxWidth(90);
+
+        TableColumn<TeamStat, Number> calcCol = new TableColumn<>("eAOC");
+        calcCol.setCellValueFactory(d -> d.getValue().calculatedRatingProperty());
+        calcCol.setSortType(TableColumn.SortType.DESCENDING);
+        calcCol.setMaxWidth(95);
+
+        TableColumn<TeamStat, Number> dprCol = new TableColumn<>("eADC");
+        dprCol.setCellValueFactory(d -> d.getValue().dprProperty());
+        dprCol.setMaxWidth(95);
+
+        TableColumn<TeamStat, Number> ccwmCol = new TableColumn<>("eANC");
+        ccwmCol.setCellValueFactory(d -> d.getValue().ccwmProperty());
+        ccwmCol.setMaxWidth(95);
+
+        if (includeRegionCol) {
+            TableColumn<TeamStat, String> regionCol = new TableColumn<>("Region");
+            regionCol.setCellValueFactory(d -> d.getValue().regionProperty());
+            regionCol.setMaxWidth(85);
+            table.getColumns().addAll(rankCol, numberCol, nameCol, regionCol, rawCol, calcCol, dprCol, ccwmCol);
+        } else {
+            eventNameCol = nameCol;
+            eventRawCol = rawCol;
+            table.getColumns().addAll(rankCol, numberCol, nameCol, rawCol, calcCol, dprCol, ccwmCol);
         }
 
-        List<Integer> teamList = new ArrayList<>(teamNames.keySet());
-        int nTeams = teamList.size();
-        Map<Integer, Integer> teamIndex = new HashMap<>();
-        int[] matchCounts = new int[nTeams];
-        for (int i = 0; i < nTeams; i++) {
-            teamIndex.put(teamList.get(i), i);
-        }
-
-        List<double[]> rows = new ArrayList<>();
-        List<int[]> oppIndicesList = new ArrayList<>();
-        List<Double> rawOwnScores = new ArrayList<>();
-        List<Double> rawOppScores = new ArrayList<>();
-
-        JsonArray matchesArr = eventObj.getAsJsonArray("matches");
-        for (JsonElement el : matchesArr) {
-            JsonObject m = el.getAsJsonObject();
-            if (!m.get("hasBeenPlayed").getAsBoolean()) continue;
-            if (!"Quals".equalsIgnoreCase(m.get("tournamentLevel").getAsString())) continue;
-            if (!m.has("scores") || m.get("scores").isJsonNull()) continue;
-
-            JsonObject scores = m.getAsJsonObject("scores");
-            double redNp = scores.getAsJsonObject("red").get("totalPointsNp").getAsDouble();
-            double blueNp = scores.getAsJsonObject("blue").get("totalPointsNp").getAsDouble();
-
-            double[] redRow = new double[nTeams];
-            double[] blueRow = new double[nTeams];
-            List<Integer> redIdx = new ArrayList<>();
-            List<Integer> blueIdx = new ArrayList<>();
-
-            JsonArray matchTeams = m.getAsJsonArray("teams");
-            for (JsonElement mtEl : matchTeams) {
-                JsonObject mt = mtEl.getAsJsonObject();
-                if (mt.get("station").getAsString().contains("Surrogate")) continue;
-
-                Integer idx = teamIndex.get(mt.get("teamNumber").getAsInt());
-                if (idx == null) continue;
-
-                if ("Red".equalsIgnoreCase(mt.get("alliance").getAsString())) {
-                    redRow[idx] = 1.0;
-                    redIdx.add(idx);
-                    matchCounts[idx]++;
-                } else {
-                    blueRow[idx] = 1.0;
-                    blueIdx.add(idx);
-                    matchCounts[idx]++;
-                }
-            }
-
-            // Red alliance entry (opponents = blueIdx)
-            rows.add(redRow);
-            oppIndicesList.add(blueIdx.stream().mapToInt(Integer::intValue).toArray());
-            rawOwnScores.add(redNp);
-            rawOppScores.add(blueNp);
-
-            // Blue alliance entry (opponents = redIdx)
-            rows.add(blueRow);
-            oppIndicesList.add(redIdx.stream().mapToInt(Integer::intValue).toArray());
-            rawOwnScores.add(blueNp);
-            rawOppScores.add(redNp);
-        }
-
-        List<TeamStat> results = new ArrayList<>();
-        if (rows.isEmpty() || nTeams == 0) {
-            for (int num : teamList) {
-                results.add(new TeamStat(0, num, teamNames.get(num), 0, 0.0, 0.0, 0.0));
-            }
-            return results;
-        }
-
-        // Event average alliance score
-        double eventAvg = rawOwnScores.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-
-        // Precompute (M^T * M + lambda * I) once since participation matrix M is fixed
-        RealMatrix M = new Array2DRowRealMatrix(rows.toArray(new double[0][]));
-        RealMatrix Mt = M.transpose();
-        RealMatrix MtM = Mt.multiply(M);
-        double lambda = 0.05;
-        for (int i = 0; i < nTeams; i++) {
-            MtM.addToEntry(i, i, lambda);
-        }
-        DecompositionSolver solver = new LUDecomposition(MtM).getSolver();
-
-        // Pass 1: Baseline OPR and DPR
-        RealVector oprVec = solver.solve(Mt.operate(new ArrayRealVector(rawOwnScores.stream().mapToDouble(Double::doubleValue).toArray())));
-        RealVector dprVec = solver.solve(Mt.operate(new ArrayRealVector(rawOppScores.stream().mapToDouble(Double::doubleValue).toArray())));
-
-        // Iterative Opponent Adjustment (5 passes to converge)
-        int nRows = rows.size();
-        for (int iter = 0; iter < 5; iter++) {
-            double[] adjOwn = new double[nRows];
-            double[] adjOpp = new double[nRows];
-
-            for (int r = 0; r < nRows; r++) {
-                double oppExpectedDpr = 0.0;
-                double oppExpectedOpr = 0.0;
-                for (int oppIdx : oppIndicesList.get(r)) {
-                    oppExpectedDpr += dprVec.getEntry(oppIdx);
-                    oppExpectedOpr += oprVec.getEntry(oppIdx);
-                }
-
-                // Adjust score by how much tougher/easier the opposing alliance is than event average
-                double oppCcwmFactor = 0.05 * (oppExpectedOpr - oppExpectedDpr);
-                adjOwn[r] = rawOwnScores.get(r) + (eventAvg - oppExpectedDpr) + oppCcwmFactor;
-                adjOpp[r] = rawOppScores.get(r) + (eventAvg - oppExpectedOpr) - oppCcwmFactor;
-            }
-
-            oprVec = solver.solve(Mt.operate(new ArrayRealVector(adjOwn)));
-            dprVec = solver.solve(Mt.operate(new ArrayRealVector(adjOpp)));
-        }
-
-        for (int i = 0; i < nTeams; i++) {
-            int num = teamList.get(i);
-            double opr = Math.round(oprVec.getEntry(i) * 10.0) / 10.0;
-            double dpr = Math.round(dprVec.getEntry(i) * 10.0) / 10.0;
-            double ccwm = Math.round((opr - dpr) * 10.0) / 10.0;
-            results.add(new TeamStat(0, num, teamNames.get(num), matchCounts[i], opr, dpr, ccwm));
-        }
-
-        // Sort descending by Opponent-Adjusted OPR
-        results.sort((a, b) -> Double.compare(b.calculatedRatingProperty().get(), a.calculatedRatingProperty().get()));
-        for (int i = 0; i < results.size(); i++) {
-            results.get(i).rankProperty().set(i + 1);
-        }
-        return results;
+        SortedList<TeamStat> sortedData = new SortedList<>(filteredList);
+        sortedData.comparatorProperty().bind(table.comparatorProperty());
+        table.setItems(sortedData);
+        table.getSortOrder().add(calcCol);
+        return table;
     }
 
-
-    public static class TeamStat {
-        private final IntegerProperty rank;
-        private final IntegerProperty number;
-        private final StringProperty name;
-        private final DoubleProperty rawMetric;
-        private final DoubleProperty calculatedRating;
-        private final DoubleProperty dpr;
-        private final DoubleProperty ccwm;
-
-        public TeamStat(int rank, int number, String name, double rawMetric, double calculatedRating, double dpr, double ccwm) {
-            this.rank = new SimpleIntegerProperty(rank);
-            this.number = new SimpleIntegerProperty(number);
-            this.name = new SimpleStringProperty(name);
-            this.rawMetric = new SimpleDoubleProperty(rawMetric);
-            this.calculatedRating = new SimpleDoubleProperty(calculatedRating);
-            this.dpr = new SimpleDoubleProperty(dpr);
-            this.ccwm = new SimpleDoubleProperty(ccwm);
-        }
-
-        public IntegerProperty rankProperty() { return rank; }
-        public IntegerProperty numberProperty() { return number; }
-        public StringProperty nameProperty() { return name; }
-        public DoubleProperty rawMetricProperty() { return rawMetric; }
-        public DoubleProperty calculatedRatingProperty() { return calculatedRating; }
-        public DoubleProperty dprProperty() { return dpr; }
-        public DoubleProperty ccwmProperty() { return ccwm; }
-    }
-
-    public static void main(String[] args) {
-        System.setProperty("java.net.preferIPv4Stack", "true");
-        launch(args);
-    }
-        private void checkForGitHubUpdates() {
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://github.com" + GITHUB_REPO + "/releases/latest"))
-                .header("Accept", "application/vnd.github+json")
-                .GET()
-                .build();
-
-        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenApply(HttpResponse::body)
-                .thenAccept(body -> {
-                    JsonObject release = JsonParser.parseString(body).getAsJsonObject();
-                    if (!release.has("tag_name")) return;
-
-                    String latestTag = release.get("tag_name").getAsString();
-                    if (!latestTag.equalsIgnoreCase(CURRENT_VERSION)) {
-                        JsonArray assets = release.getAsJsonArray("assets");
-                        for (JsonElement el : assets) {
-                            JsonObject asset = el.getAsJsonObject();
-                            if (asset.get("name").getAsString().endsWith(".jar")) {
-                                String downloadUrl = asset.get("browser_download_url").getAsString();
-                                Platform.runLater(() -> promptAndInstallUpdate(latestTag, downloadUrl));
-                                break;
-                            }
-                        }
+    private void checkForGitHubUpdates() {
+        if (GITHUB_REPO.contains("YOUR_USERNAME")) return;
+        HttpRequest req = HttpRequest.newBuilder().uri(URI.create("https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest")).GET().build();
+        httpClient.sendAsync(req, HttpResponse.BodyHandlers.ofString()).thenApply(HttpResponse::body).thenAccept(body -> {
+            JsonObject release = JsonParser.parseString(body).getAsJsonObject();
+            if (!release.has("tag_name")) return;
+            String latestTag = release.get("tag_name").getAsString();
+            if (!latestTag.equalsIgnoreCase(CURRENT_VERSION)) {
+                for (JsonElement el : release.getAsJsonArray("assets")) {
+                    JsonObject asset = el.getAsJsonObject();
+                    if (asset.get("name").getAsString().endsWith(".jar")) {
+                        String url = asset.get("browser_download_url").getAsString();
+                        Platform.runLater(() -> promptAndInstallUpdate(latestTag, url));
+                        break;
                     }
-                })
-                .exceptionally(ex -> null); // Silently ignore if offline or no releases yet
+                }
+            }
+        }).exceptionally(ex -> null);
     }
 
     private void promptAndInstallUpdate(String newVersion, String downloadUrl) {
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, "Download, install, and restart automatically?");
         alert.setTitle("Update Available");
         alert.setHeaderText("Version " + newVersion + " is available on GitHub!");
-        alert.setContentText("Download, install, and restart automatically?");
-
-        alert.showAndWait().ifPresent(response -> {
-            if (response == ButtonType.OK) {
+        alert.showAndWait().ifPresent(res -> {
+            if (res == ButtonType.OK) {
                 statusLabel.setText("Downloading " + newVersion + "...");
                 try {
-                    Path currentJar = Paths.get(
-                        App.class.getProtectionDomain().getCodeSource().getLocation().toURI()
-                    );
-
-                    HttpClient redirectClient = HttpClient.newBuilder()
-                            .followRedirects(HttpClient.Redirect.NORMAL)
-                            .build();
-
-                    HttpRequest dlReq = HttpRequest.newBuilder().uri(URI.create(downloadUrl)).build();
-
-                    redirectClient.sendAsync(dlReq, HttpResponse.BodyHandlers.ofFile(currentJar))
-                            .thenRun(() -> Platform.runLater(() -> restartMacApp(currentJar)))
-                            .exceptionally(ex -> {
-                                Platform.runLater(() -> statusLabel.setText("Update failed: " + ex.getMessage()));
-                                return null;
-                            });
-                } catch (Exception e) {
-                    statusLabel.setText("Update failed: " + e.getMessage());
-                }
+                    Path currentJar = Paths.get(App.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+                    HttpClient redirectClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
+                    redirectClient.sendAsync(HttpRequest.newBuilder().uri(URI.create(downloadUrl)).build(), HttpResponse.BodyHandlers.ofFile(currentJar))
+                            .thenRun(() -> Platform.runLater(() -> restartMacApp(currentJar)));
+                } catch (Exception e) { statusLabel.setText("Update failed: " + e.getMessage()); }
             }
         });
     }
@@ -532,20 +648,70 @@ public class App extends Application {
     private void restartMacApp(Path jarPath) {
         try {
             Path appBundle = jarPath;
-            while (appBundle != null && !appBundle.toString().endsWith(".app")) {
-                appBundle = appBundle.getParent();
-            }
-
+            while (appBundle != null && !appBundle.toString().endsWith(".app")) appBundle = appBundle.getParent();
             if (appBundle != null) {
                 new ProcessBuilder("open", "-n", appBundle.toAbsolutePath().toString()).start();
                 Platform.exit();
                 System.exit(0);
-            } else {
-                statusLabel.setText("Updated! Restart manually in VS Code.");
-            }
-        } catch (Exception e) {
-            statusLabel.setText("Restart failed: " + e.getMessage());
-        }
+            } else statusLabel.setText("Updated! Restart manually in VS Code.");
+        } catch (Exception e) { statusLabel.setText("Restart failed: " + e.getMessage()); }
     }
 
+    public static void main(String[] args) {
+        System.setProperty("java.net.preferIPv4Stack", "true");
+        launch(args);
+    }
+
+        private void fillMissingTeamNames(Map<Integer, String> activeNames, Map<Integer, String> activeCountries) {
+        List<Integer> missing = new ArrayList<>();
+        for (var entry : activeNames.entrySet()) {
+            if (entry.getValue().equals("Team " + entry.getKey())) {
+                missing.add(entry.getKey());
+            }
+        }
+        if (missing.isEmpty()) return;
+
+        Platform.runLater(() -> statusLabel.setText("Fetching names for " + missing.size() + " remaining teams..."));
+
+        int batchSize = 50;
+        for (int i = 0; i < missing.size(); i += batchSize) {
+            List<Integer> slice = missing.subList(i, Math.min(i + batchSize, missing.size()));
+            StringBuilder sb = new StringBuilder("{\"query\":\"query { ");
+            for (int j = 0; j < slice.size(); j++) {
+                sb.append(String.format("t%d: teamByNumber(number: %d) { name location { country } } ", j, slice.get(j)));
+            }
+            sb.append("}\"}");
+
+            try {
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(GRAPHQL_URL))
+                        .header("Content-Type", "application/json")
+                        .timeout(java.time.Duration.ofSeconds(15))
+                        .POST(HttpRequest.BodyPublishers.ofString(sb.toString()))
+                        .build();
+                String body = httpClient.send(req, HttpResponse.BodyHandlers.ofString()).body();
+                JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+                if (!root.has("data") || root.get("data").isJsonNull()) continue;
+
+                JsonObject data = root.getAsJsonObject("data");
+                for (int j = 0; j < slice.size(); j++) {
+                    String key = "t" + j;
+                    if (data.has(key) && !data.get(key).isJsonNull()) {
+                        JsonObject info = data.getAsJsonObject(key);
+                        int num = slice.get(j);
+                        if (info.has("name") && !info.get("name").isJsonNull()) {
+                            activeNames.put(num, info.get("name").getAsString());
+                        }
+                        if (info.has("location") && !info.get("location").isJsonNull()) {
+                            JsonObject loc = info.getAsJsonObject("location");
+                            if (loc.has("country") && !loc.get("country").isJsonNull()) {
+                                activeCountries.put(num, loc.get("country").getAsString());
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
 }
