@@ -35,8 +35,15 @@ import java.util.*;
 
 public class App extends Application {
 
-    private static final String CURRENT_VERSION = "v0.1.0";
+    private static final String CURRENT_VERSION = "v0.2.0";
     private static final String GITHUB_REPO = "CometTiger/ftc-analytics";
+
+    private EventDetailsPane eventDetailsPane;
+
+    private TabPane mainTabPane;
+    private Tab teamTab;
+    private TeamProfilePane teamProfilePane;
+
 
     private static final String GRAPHQL_URL = "https://" + "api.ftcscout.org" + "/graphql";
     private static final String REST_EVENTS_URL = "https://" + "api.ftcscout.org" + "/rest/v1/events/";
@@ -98,21 +105,26 @@ public class App extends Application {
         HBox topHeader = new HBox(12, titleLabel, headerSpacer, statusLabel);
         topHeader.setAlignment(Pos.CENTER_LEFT);
 
-        TabPane tabPane = new TabPane();
-        tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+             mainTabPane = new TabPane();
+     mainTabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
 
-        Tab globalTab = new Tab("Global & Regional Rankings", buildGlobalTab());
-        Tab eventTab = new Tab("Event & Team Lookup", buildEventTab());
-        tabPane.getTabs().addAll(globalTab, eventTab);
+     teamProfilePane = new TeamProfilePane(httpClient, GRAPHQL_URL, REST_EVENTS_URL);
+     teamProfilePane.setGlobalCache(globalData);
 
-        tabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
+     Tab globalTab = new Tab("Global & Regional Rankings", buildGlobalTab());
+     Tab eventTab = new Tab("Event Lookup", buildEventTab());
+     teamTab = new Tab("Team Profile", teamProfilePane);
+     mainTabPane.getTabs().addAll(globalTab, eventTab, teamTab);
+
+
+        mainTabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
             if (newTab == globalTab && livePoller != null) livePoller.stop();
             else if (newTab == eventTab && livePoller != null) livePoller.play();
         });
 
-        VBox root = new VBox(12, topHeader, tabPane);
+        VBox root = new VBox(12, topHeader, mainTabPane);
         root.setPadding(new Insets(16));
-        VBox.setVgrow(tabPane, Priority.ALWAYS);
+        VBox.setVgrow(mainTabPane, Priority.ALWAYS);
 
         fetchGlobalRankings();
 
@@ -386,13 +398,16 @@ public class App extends Application {
         filterBar.setPadding(new Insets(10, 0, 4, 0));
 
         TableView<TeamStat> table = createStatsTable(filteredEvent, false);
+        eventDetailsPane = new EventDetailsPane(table);
+
         livePoller = new Timeline(new KeyFrame(Duration.seconds(15), e -> fetchEventOrTeamData()));
         livePoller.setCycleCount(Timeline.INDEFINITE);
         fetchEventOrTeamData();
 
-        VBox box = new VBox(10, filterBar, table);
-        VBox.setVgrow(table, Priority.ALWAYS);
+        VBox box = new VBox(10, filterBar, eventDetailsPane);
+        VBox.setVgrow(eventDetailsPane, Priority.ALWAYS);
         return box;
+
     }
 
     private void fetchEventOrTeamData() {
@@ -448,11 +463,12 @@ public class App extends Application {
                     regions.put(num, evRegion);
                 }
 
-                JsonArray matchesArr = mBody.trim().startsWith("[")
-                        ? JsonParser.parseString(mBody).getAsJsonArray()
-                        : new JsonArray();
+            JsonArray matchesArr = mBody.trim().startsWith("[")
+                ? JsonParser.parseString(mBody).getAsJsonArray()
+                : new JsonArray();
 
-                return RatingEngine.solveOpponentAdjustedRatings(names, countries, regions, matchesArr, 0.05);
+            Platform.runLater(() -> eventDetailsPane.updateMatches(matchesArr));
+             return RatingEngine.solveOpponentAdjustedRatings(names, countries, regions, matchesArr, 0.05);
             }).thenAccept(results -> Platform.runLater(() -> {
                 eventData.setAll(results);
                 statusLabel.setText("Updated " + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + " (" + results.size() + " rows)");
@@ -605,6 +621,19 @@ public class App extends Application {
         sortedData.comparatorProperty().bind(table.comparatorProperty());
         table.setItems(sortedData);
         table.getSortOrder().add(calcCol);
+             table.setRowFactory(tv -> {
+         TableRow<TeamStat> row = new TableRow<>();
+         row.setOnMouseClicked(event -> {
+             if (event.getClickCount() == 2 && !row.isEmpty()) {
+                 TeamStat clicked = row.getItem();
+                 int activeSeason = includeRegionCol ? globalSeasonBox.getValue() : eventSeasonBox.getValue();
+                 teamProfilePane.openTeam(clicked.numberProperty().get(), activeSeason);
+                 mainTabPane.getSelectionModel().select(teamTab);
+             }
+         });
+         return row;
+     });
+
         return table;
     }
 
