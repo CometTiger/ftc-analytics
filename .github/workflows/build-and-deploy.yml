@@ -1,0 +1,99 @@
+name: Build Desktop & Deploy Mobile Web App
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  # 1. Compile CoreRatingSolver -> docs/js/classes.js and deploy Mobile PWA to GitHub Pages
+  deploy-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Compile Java Solver to JavaScript via TeaVM
+        run: mvn clean package -DskipTests -Djavafx.platform=linux
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # 2. On version tags (e.g. v0.3.0), build macOS, Windows & Linux installers + JAR for GitHub Releases
+  build-desktop-releases:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: deploy-web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            classifier: mac-aarch64
+            pkg_type: app-image
+            out_name: Robo-Rankings-macOS.zip
+          - os: windows-latest
+            classifier: win
+            pkg_type: app-image
+            out_name: Robo-Rankings-Windows.zip
+          - os: ubuntu-latest
+            classifier: linux
+            pkg_type: deb
+            out_name: Robo-Rankings-Linux.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build Shaded JAR (${{ matrix.classifier }})
+        run: mvn clean package -DskipTests -Djavafx.platform=${{ matrix.classifier }}
+
+      - name: Package Native Desktop App
+        shell: bash
+        run: |
+          mkdir -p target/jp-in target/jp-out
+          cp target/stats-dashboard-1.0-SNAPSHOT.jar target/jp-in/
+          ICON_ARG=""
+          if [ "${{ matrix.os }}" = "macos-latest" ] && [ -f "RoboRankings.icns" ]; then
+            ICON_ARG="--icon RoboRankings.icns"
+          fi
+          jpackage --type ${{ matrix.pkg_type }} \
+            --input target/jp-in --dest target/jp-out \
+            --name "Robo Rankings" $ICON_ARG \
+            --main-jar stats-dashboard-1.0-SNAPSHOT.jar \
+            --main-class com.example.Launcher \
+            --java-options "-Xmx2g" --java-options "-Djava.net.preferIPv4Stack=true"
+
+          mkdir -p release-assets
+          if [ "${{ matrix.os }}" = "macos-latest" ]; then
+            ditto -c -k --sequesterRsrc --keepParent "target/jp-out/Robo Rankings.app" "release-assets/${{ matrix.out_name }}"
+            cp target/stats-dashboard-1.0-SNAPSHOT.jar release-assets/
+          elif [ "${{ matrix.os }}" = "windows-latest" ]; then
+            powershell -Command "Compress-Archive -Path 'target/jp-out/Robo Rankings' -DestinationPath 'release-assets/${{ matrix.out_name }}'"
+          else
+            cp target/jp-out/*.deb "release-assets/${{ matrix.out_name }}"
+          fi
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*

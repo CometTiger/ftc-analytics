@@ -11,44 +11,47 @@
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <javafx.version>21.0.2</javafx.version>
-        <!-- Use 'mac-aarch64' for Apple Silicon (M1/M2/M3/M4), or 'mac' for Intel Macs -->
         <javafx.platform>mac-aarch64</javafx.platform>
+        <teavm.version>0.10.2</teavm.version>
     </properties>
 
     <dependencies>
-        <!-- JavaFX UI Framework -->
         <dependency>
             <groupId>org.openjfx</groupId>
             <artifactId>javafx-controls</artifactId>
             <version>${javafx.version}</version>
             <classifier>${javafx.platform}</classifier>
         </dependency>
-
-        <!-- AtlantaFX Modern Dark Theme -->
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-graphics</artifactId>
+            <version>${javafx.version}</version>
+            <classifier>${javafx.platform}</classifier>
+        </dependency>
         <dependency>
             <groupId>io.github.mkpaz</groupId>
             <artifactId>atlantafx-base</artifactId>
             <version>2.0.1</version>
         </dependency>
-
-        <!-- Gson JSON Parser -->
         <dependency>
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>
             <version>2.10.1</version>
         </dependency>
-
-        <!-- Apache Commons Math (for Independent OPR/DPR/aOPR Matrix Solver) -->
         <dependency>
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-math3</artifactId>
             <version>3.6.1</version>
         </dependency>
+        <dependency>
+            <groupId>org.teavm</groupId>
+            <artifactId>teavm-jso-apis</artifactId>
+            <version>${teavm.version}</version>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
-
     <build>
         <plugins>
-            <!-- Lets you run 'mvn clean javafx:run' during development with 2 GB heap -->
             <plugin>
                 <groupId>org.openjfx</groupId>
                 <artifactId>javafx-maven-plugin</artifactId>
@@ -61,7 +64,6 @@
                 </configuration>
             </plugin>
 
-            <!-- Bundles everything into one standalone JAR for jpackage & GitHub auto-updates -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
@@ -88,6 +90,28 @@
                                     </excludes>
                                 </filter>
                             </filters>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- Compiles WebBridge + CoreRatingSolver into docs/js/classes.js on every 'mvn package' -->
+            <plugin>
+                <groupId>org.teavm</groupId>
+                <artifactId>teavm-maven-plugin</artifactId>
+                <version>${teavm.version}</version>
+                <executions>
+                    <execution>
+                        <id>compile-web-solver</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
+                        <configuration>
+                            <mainClass>com.example.WebBridge</mainClass>
+                            <targetDirectory>${project.basedir}/docs/js</targetDirectory>
+                            <targetFileName>classes.js</targetFileName>
+                            <optimizationLevel>ADVANCED</optimizationLevel>
                         </configuration>
                     </execution>
                 </executions>
