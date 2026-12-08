@@ -21,7 +21,35 @@ document.querySelectorAll(".sub-tab").forEach(btn => {
   });
 });
 
-// 1. Load Global / Regional Rankings using TeaVM-compiled CoreRatingSolver
+function runJavaSolver(teamMap, rawMatches, lambda) {
+  const teams = Object.entries(teamMap).map(([num, info]) => ({
+    number: parseInt(num),
+    name: info.name || `Team ${num}`,
+    country: info.country || "",
+    region: info.region || ""
+  }));
+
+  const matches = [];
+  for (const m of rawMatches) {
+    if (!m.hasBeenPlayed || !m.scores || !m.teams) continue;
+    const redNp = m.scores.red?.totalPointsNp ?? m.scores.redTotalPointsNp;
+    const blueNp = m.scores.blue?.totalPointsNp ?? m.scores.blueTotalPointsNp;
+    if (redNp == null || blueNp == null) continue;
+
+    const red = [], blue = [];
+    for (const t of m.teams) {
+      const st = t.station || "";
+      if (st.includes("Surrogate") || st.includes("NotOnField")) continue;
+      if (t.alliance === "Red") red.push(t.teamNumber);
+      else if (t.alliance === "Blue") blue.push(t.teamNumber);
+    }
+    if (red.length && blue.length) matches.push({ red, blue, redNp, blueNp });
+  }
+
+  return JSON.parse(window.solvePayloadJson(JSON.stringify({ teams, matches }), lambda));
+}
+
+// 1. Load Global / Regional Rankings
 async function loadGlobalRankings() {
   const season = parseInt(document.getElementById("global-season").value);
   const region = document.getElementById("global-region").value;
@@ -68,8 +96,7 @@ async function loadGlobalRankings() {
   }
 
   setStatus("Solving ratings...");
-  const solvedJson = window.solveRatingsJson(JSON.stringify(teamMap), JSON.stringify(allMatches), 0.25);
-  globalCache = JSON.parse(solvedJson);
+  globalCache = runJavaSolver(teamMap, allMatches, 0.25);
   renderGlobalTable();
   setStatus(`${globalCache.length} teams`);
 }
@@ -112,7 +139,7 @@ async function loadEvent() {
     teamMap[t.teamNumber] = { name: t.team?.name || `Team ${t.teamNumber}`, region: gData.regionCode || "" };
   });
 
-  const ratings = JSON.parse(window.solveRatingsJson(JSON.stringify(teamMap), JSON.stringify(matches), 0.05));
+  const ratings = runJavaSolver(teamMap, matches, 0.05);
   const evBody = document.getElementById("event-tbody");
   evBody.innerHTML = "";
   ratings.forEach(t => {

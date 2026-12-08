@@ -1,14 +1,24 @@
 package com.example;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-
 import java.util.*;
 
 public class CoreRatingSolver {
 
     public static final double CREDIT_SHARE_BLEND = 0.45;
+
+    public static class MatchInput {
+        public final int[] redTeams;
+        public final int[] blueTeams;
+        public final double redScoreNp;
+        public final double blueScoreNp;
+
+        public MatchInput(int[] redTeams, int[] blueTeams, double redScoreNp, double blueScoreNp) {
+            this.redTeams = redTeams;
+            this.blueTeams = blueTeams;
+            this.redScoreNp = redScoreNp;
+            this.blueScoreNp = blueScoreNp;
+        }
+    }
 
     public static class RawTeamResult {
         public int rank;
@@ -39,7 +49,7 @@ public class CoreRatingSolver {
             Map<Integer, String> teamNames,
             Map<Integer, String> teamCountries,
             Map<Integer, String> teamRegions,
-            JsonArray matchesArr,
+            List<MatchInput> matches,
             double lambda) {
 
         List<Integer> teamList = new ArrayList<>(teamNames.keySet());
@@ -53,36 +63,18 @@ public class CoreRatingSolver {
         List<Double> rawOwnScores = new ArrayList<>();
         List<Double> rawOppScores = new ArrayList<>();
 
-        for (JsonElement el : matchesArr) {
-            if (el == null || el.isJsonNull()) continue;
-            JsonObject m = el.getAsJsonObject();
-            if (!m.has("hasBeenPlayed") || m.get("hasBeenPlayed").isJsonNull() || !m.get("hasBeenPlayed").getAsBoolean()) continue;
-            if (!m.has("scores") || m.get("scores").isJsonNull()) continue;
-
-            JsonObject scores = m.getAsJsonObject("scores");
-            Double redNp = extractNpScore(scores, "red", "redTotalPointsNp");
-            Double blueNp = extractNpScore(scores, "blue", "blueTotalPointsNp");
-            if (redNp == null || blueNp == null) continue;
-
+        for (MatchInput m : matches) {
             List<Integer> redIdx = new ArrayList<>(2);
             List<Integer> blueIdx = new ArrayList<>(2);
 
-            if (!m.has("teams") || m.get("teams").isJsonNull()) continue;
-            for (JsonElement mtEl : m.getAsJsonArray("teams")) {
-                if (mtEl == null || mtEl.isJsonNull()) continue;
-                JsonObject mt = mtEl.getAsJsonObject();
-                String station = mt.has("station") && !mt.get("station").isJsonNull() ? mt.get("station").getAsString() : "";
-                if (station.contains("Surrogate") || station.contains("NotOnField")) continue;
-
-                if (!mt.has("teamNumber") || mt.get("teamNumber").isJsonNull()) continue;
-                Integer idx = teamIndex.get(mt.get("teamNumber").getAsInt());
-                if (idx == null) continue;
-
-                String alliance = mt.has("alliance") && !mt.get("alliance").isJsonNull() ? mt.get("alliance").getAsString() : "";
-                if ("Red".equalsIgnoreCase(alliance)) { redIdx.add(idx); matchCounts[idx]++; }
-                else if ("Blue".equalsIgnoreCase(alliance)) { blueIdx.add(idx); matchCounts[idx]++; }
+            for (int num : m.redTeams) {
+                Integer idx = teamIndex.get(num);
+                if (idx != null) { redIdx.add(idx); matchCounts[idx]++; }
             }
-
+            for (int num : m.blueTeams) {
+                Integer idx = teamIndex.get(num);
+                if (idx != null) { blueIdx.add(idx); matchCounts[idx]++; }
+            }
             if (redIdx.isEmpty() || blueIdx.isEmpty()) continue;
 
             int[] redArr = new int[redIdx.size()];
@@ -91,10 +83,10 @@ public class CoreRatingSolver {
             for (int i = 0; i < blueIdx.size(); i++) blueArr[i] = blueIdx.get(i);
 
             ownIndicesList.add(redArr); oppIndicesList.add(blueArr);
-            rawOwnScores.add(redNp); rawOppScores.add(blueNp);
+            rawOwnScores.add(m.redScoreNp); rawOppScores.add(m.blueScoreNp);
 
             ownIndicesList.add(blueArr); oppIndicesList.add(redArr);
-            rawOwnScores.add(blueNp); rawOppScores.add(redNp);
+            rawOwnScores.add(m.blueScoreNp); rawOppScores.add(m.redScoreNp);
         }
         List<RawTeamResult> results = new ArrayList<>();
         int nRows = ownIndicesList.size();
@@ -171,15 +163,6 @@ public class CoreRatingSolver {
         results.sort((a, b) -> Double.compare(b.eaoc, a.eaoc));
         for (int i = 0; i < results.size(); i++) results.get(i).rank = i + 1;
         return results;
-    }
-
-    private static Double extractNpScore(JsonObject scores, String allianceKey, String flatRestKey) {
-        if (scores.has(allianceKey) && scores.get(allianceKey).isJsonObject()) {
-            JsonObject obj = scores.getAsJsonObject(allianceKey);
-            if (obj.has("totalPointsNp") && !obj.get("totalPointsNp").isJsonNull()) return obj.get("totalPointsNp").getAsDouble();
-        }
-        if (scores.has(flatRestKey) && !scores.get(flatRestKey).isJsonNull()) return scores.get(flatRestKey).getAsDouble();
-        return null;
     }
 
     private static double[] solveSparseCG(List<int[]> ownIndicesList, double[][] weights, double[] scores, int nTeams, double lambda) {
