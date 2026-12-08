@@ -24,7 +24,7 @@ jobs:
           cache: maven
 
       - name: Build Shaded JAR
-        run: mvn clean package -DskipTests -Djavafx.platform=linux
+        run: mvn package -B -DskipTests -Djavafx.platform=linux
 
       - name: Copy JAR into docs/ for CheerpJ
         run: cp target/stats-dashboard-1.0-SNAPSHOT.jar docs/
@@ -67,7 +67,7 @@ jobs:
           cache: maven
 
       - name: Build Shaded JAR (${{ matrix.classifier }})
-        run: mvn clean package -DskipTests -Djavafx.platform=${{ matrix.classifier }}
+        run: mvn package -B -DskipTests -Djavafx.platform=${{ matrix.classifier }}
 
       - name: Package Native Desktop App
         shell: bash
