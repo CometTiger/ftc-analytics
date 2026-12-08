@@ -17,6 +17,12 @@
 
     <dependencies>
         <dependency>
+            <groupId>org.teavm</groupId>
+            <artifactId>teavm-jso-apis</artifactId>
+            <version>${teavm.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>org.openjfx</groupId>
             <artifactId>javafx-controls</artifactId>
             <version>${javafx.version}</version>
@@ -46,6 +52,26 @@
     </dependencies>
     <build>
         <plugins>
+            <plugin>
+    <groupId>org.teavm</groupId>
+    <artifactId>teavm-maven-plugin</artifactId>
+    <version>${teavm.version}</version>
+    <executions>
+        <execution>
+            <id>compile-web-solver</id>
+            <phase>package</phase>
+            <goals>
+                <goal>compile</goal>
+            </goals>
+            <configuration>
+                <mainClass>com.example.WebBridge</mainClass>
+                <targetDirectory>${project.basedir}/docs/js</targetDirectory>
+                <targetFileName>classes.js</targetFileName>
+                <optimizationLevel>ADVANCED</optimizationLevel>
+            </configuration>
+        </execution>
+    </executions>
+</plugin>
             <plugin>
                 <groupId>org.openjfx</groupId>
                 <artifactId>javafx-maven-plugin</artifactId>
