@@ -1,0 +1,15 @@
+{
+  "name": "Robo Rankings For FTC",
+  "short_name": "Robo Rankings",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0B1522",
+  "theme_color": "#0E1B2B",
+  "icons": [
+    {
+      "src": "logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
