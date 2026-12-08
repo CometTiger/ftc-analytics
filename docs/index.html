@@ -2,156 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#0E1B2B" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Robo Rankings For FTC</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="logo.png" />
-  <link rel="stylesheet" href="style.css" />
+  <script src="https://leaningtech.com"></script>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0B1522; overflow: hidden; }
+  </style>
 </head>
 <body>
-  <header class="app-header">
-    <div class="brand">
-      <img src="logo.png" alt="Logo" class="brand-logo" onerror="this.style.display='none'" />
-      <div>
-        <span class="brand-title">Robo Rankings</span>
-        <span class="brand-sub">For FTC</span>
-      </div>
-    </div>
-    <span id="status-text" class="status-pill">Ready</span>
-  </header>
-
-  <main class="content">
-    <!-- VIEW 1: GLOBAL & REGIONAL RANKINGS -->
-    <section id="view-rankings" class="view active">
-      <div class="controls-grid">
-        <select id="global-season">
-          <option value="2026" selected>2026</option>
-          <option value="2025">2025</option>
-          <option value="2024">2024</option>
-          <option value="2023">2023</option>
-        </select>
-        <select id="global-region">
-          <option value="ALL">All Regions</option>
-          <option value="USMN">USMN</option>
-          <option value="USTX">USTX</option>
-          <option value="USCA">USCA</option>
-          <option value="USIL">USIL</option>
-          <option value="USMI">USMI</option>
-          <option value="USWI">USWI</option>
-        </select>
-        <input id="global-search" type="search" placeholder="Search Team # or Name..." />
-        <button id="btn-load-global" class="btn-primary">Load</button>
-      </div>
-
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Team</th>
-              <th>eAOC</th>
-              <th>eADC</th>
-              <th>eANC</th>
-            </tr>
-          </thead>
-          <tbody id="global-tbody"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- VIEW 2: EVENT LOOKUP -->
-    <section id="view-event" class="view">
-      <div class="controls-grid">
-        <select id="event-season">
-          <option value="2026" selected>2026</option>
-          <option value="2025">2025</option>
-          <option value="2024">2024</option>
-        </select>
-        <input id="event-code" type="text" value="USMNMGQ1" placeholder="Event Code (e.g. USMNCMP)" />
-        <button id="btn-load-event" class="btn-primary">Load</button>
-      </div>
-
-      <div class="sub-tabs">
-        <button class="sub-tab active" data-sub="event-ratings">Ratings</button>
-        <button class="sub-tab" data-sub="event-quals">Quals</button>
-        <button class="sub-tab" data-sub="event-playoffs">Playoffs</button>
-      </div>
-
-      <div id="sub-event-ratings" class="sub-view active table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Team</th>
-              <th>eAOC</th>
-              <th>eADC</th>
-              <th>eANC</th>
-            </tr>
-          </thead>
-          <tbody id="event-tbody"></tbody>
-        </table>
-      </div>
-
-      <div id="sub-event-quals" class="sub-view table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Match</th>
-              <th class="right">Red</th>
-              <th class="center">Score</th>
-              <th>Blue</th>
-            </tr>
-          </thead>
-          <tbody id="quals-tbody"></tbody>
-        </table>
-      </div>
-
-      <div id="sub-event-playoffs" class="sub-view">
-        <div id="playoffs-list" class="cards-stack"></div>
-      </div>
-    </section>
-
-    <!-- VIEW 3: TEAM PROFILE -->
-    <section id="view-team" class="view">
-      <div class="controls-grid">
-        <select id="team-season">
-          <option value="2026" selected>2026</option>
-          <option value="2025">2025</option>
-          <option value="2024">2024</option>
-        </select>
-        <input id="team-number" type="number" value="7289" placeholder="Team #" />
-        <button id="btn-load-team" class="btn-primary">Load</button>
-      </div>
-
-      <div class="banner-card">
-        <h2 id="team-name">Search or tap a team</h2>
-        <p id="team-loc">Tap any team row in Rankings or Event tables to inspect their profile.</p>
-      </div>
-
-      <div class="kpi-grid">
-        <div class="kpi"><span class="kpi-lbl">GLOBAL</span><span id="kpi-rank" class="kpi-val cyan">—</span></div>
-        <div class="kpi"><span class="kpi-lbl">eAOC</span><span id="kpi-eaoc" class="kpi-val cyan">—</span></div>
-        <div class="kpi"><span class="kpi-lbl">eADC</span><span id="kpi-eadc" class="kpi-val amber">—</span></div>
-        <div class="kpi"><span class="kpi-lbl">eANC</span><span id="kpi-eanc" class="kpi-val green">—</span></div>
-        <div class="kpi"><span class="kpi-lbl">W-L-T</span><span id="kpi-wlt" class="kpi-val">—</span></div>
-        <div class="kpi"><span class="kpi-lbl">HIGH (NP)</span><span id="kpi-high" class="kpi-val purple">—</span></div>
-      </div>
-
-      <div id="team-events-list" class="cards-stack"></div>
-    </section>
-  </main>
-
-  <nav class="bottom-nav">
-    <button class="nav-btn active" data-target="view-rankings">Rankings</button>
-    <button class="nav-btn" data-target="view-event">Event</button>
-    <button class="nav-btn" data-target="view-team">Team</button>
-  </nav>
-
-  <!-- TeaVM compiles CoreRatingSolver.java into js/classes.js automatically -->
-  <script src="js/classes.js"></script>
-  <script src="app.js"></script>
+  <script>
+    (async function () {
+      await cheerpjInit({ version: 17 });
+      cheerpjCreateDisplay(-1, -1);
+      await cheerpjRunJar("/app/ftc-analytics/stats-dashboard-1.0-SNAPSHOT.jar");
+    })();
+  </script>
 </body>
 </html>
