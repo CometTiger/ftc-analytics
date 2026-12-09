@@ -5,6 +5,7 @@ import java.util.*;
 public class CoreRatingSolver {
 
     public static final double CREDIT_SHARE_BLEND = 0.45;
+    public static final double BREAKDOWN_THRESHOLD = 0.65; // Scoring below 65% of expected counts as a breakdown
 
     public static class MatchInput {
         public final int[] redTeams;
@@ -171,23 +172,47 @@ public class CoreRatingSolver {
             dprVec = solveSparseCG(ownIndicesList, defWeights, adjOpp, nTeams, lambda);
         }
 
-        // Compute per-team score volatility (sigma) and extreme failure (<50% projected) rate
-        double[] sqErrorSum = new double[nTeams];
-        int[] breakdownCounts = new int[nTeams];
+        // Track evolving robot skill chronologically so season upgrades aren't flagged as breakdowns
+        double[] rollingEaoc = new double[nTeams];
+        int[] seenMatches = new int[nTeams];
+        double[] weightedSqErr = new double[nTeams];
+        double[] weightedBreakdowns = new double[nTeams];
+        double[] weightSums = new double[nTeams];
 
         for (int r = 0; r < nRows; r++) {
-            double projOwn = 0.0;
-            for (int idx : ownIndicesList.get(r)) projOwn += oprVec[idx];
+            int[] partners = ownIndicesList.get(r);
             double oppDpr = 0.0;
             for (int oppIdx : oppIndicesList.get(r)) oppDpr += dprVec[oppIdx];
-            double expectedMatchScore = Math.max(10.0, projOwn + (oppDpr - eventAvg));
+            double oppAdjustment = oppDpr - eventAvg;
+
+            double impliedAllianceOffense = Math.max(5.0, sOwnArr[r] - oppAdjustment);
+            for (int idx : partners) {
+                if (seenMatches[idx] == 0) {
+                    rollingEaoc[idx] = impliedAllianceOffense / partners.length;
+                }
+            }
+
+            double projOwn = 0.0;
+            for (int idx : partners) projOwn += rollingEaoc[idx];
+            double expectedMatchScore = Math.max(10.0, projOwn + oppAdjustment);
 
             double diff = sOwnArr[r] - expectedMatchScore;
-            boolean isBreakdown = sOwnArr[r] < (0.5 * expectedMatchScore);
+            boolean isBreakdown = sOwnArr[r] < (BREAKDOWN_THRESHOLD * expectedMatchScore);
 
-            for (int idx : ownIndicesList.get(r)) {
-                sqErrorSum[idx] += diff * diff;
-                if (isBreakdown) breakdownCounts[idx]++;
+            for (int idx : partners) {
+                int matchesAgo = Math.max(0, matchCounts[idx] - seenMatches[idx] - 1);
+                double recencyWeight = Math.pow(0.90, matchesAgo);
+
+                weightedSqErr[idx] += recencyWeight * (diff * diff);
+                if (isBreakdown) weightedBreakdowns[idx] += recencyWeight;
+                weightSums[idx] += recencyWeight;
+                seenMatches[idx]++;
+
+                if (!isBreakdown) {
+                    double share = (oprVec[idx] > 1.0) ? (oprVec[idx] / Math.max(1.0, projOwn)) : (1.0 / partners.length);
+                    double observedRobotOffense = impliedAllianceOffense * Math.min(0.85, Math.max(0.15, share));
+                    rollingEaoc[idx] = 0.75 * rollingEaoc[idx] + 0.25 * observedRobotOffense;
+                }
             }
         }
 
@@ -197,8 +222,9 @@ public class CoreRatingSolver {
             double opr = Math.round(oprVec[i] * 10.0) / 10.0;
             double dpr = Math.round(dprVec[i] * 10.0) / 10.0;
             double efoul = Math.round(Math.max(0.0, foulVec[i]) * 10.0) / 10.0;
-            double sigma = mCount > 0 ? Math.round(Math.sqrt(sqErrorSum[i] / mCount) * 10.0) / 10.0 : 0.0;
-            double bdRate = mCount > 0 ? Math.round((breakdownCounts[i] * 1000.0 / mCount)) / 10.0 : 0.0;
+            double wSum = weightSums[i];
+            double sigma = wSum > 0 ? Math.round(Math.sqrt(weightedSqErr[i] / wSum) * 10.0) / 10.0 : 0.0;
+            double bdRate = wSum > 0 ? Math.round((weightedBreakdowns[i] * 1000.0 / wSum)) / 10.0 : 0.0;
 
             results.add(new RawTeamResult(0, num, teamNames.get(num),
                     teamCountries.getOrDefault(num, ""), teamRegions.getOrDefault(num, ""),
@@ -209,16 +235,21 @@ public class CoreRatingSolver {
         for (int i = 0; i < results.size(); i++) results.get(i).rank = i + 1;
         return results;
     }
-
     public static class MatchPrediction {
         public final double redScore;
         public final double blueScore;
+        public final double redFoulsAwarded;
+        public final double blueFoulsAwarded;
         public final double redWinProb;
         public final double blueWinProb;
 
-        public MatchPrediction(double redScore, double blueScore, double redWinProb, double blueWinProb) {
+        public MatchPrediction(double redScore, double blueScore,
+                               double redFoulsAwarded, double blueFoulsAwarded,
+                               double redWinProb, double blueWinProb) {
             this.redScore = redScore;
             this.blueScore = blueScore;
+            this.redFoulsAwarded = redFoulsAwarded;
+            this.blueFoulsAwarded = blueFoulsAwarded;
             this.redWinProb = redWinProb;
             this.blueWinProb = blueWinProb;
         }
@@ -238,17 +269,55 @@ public class CoreRatingSolver {
         double blueNet = b1.eanc + b2.eanc;
 
         double netShift = 0.05 * (redNet - blueNet);
-        double projRed = Math.max(0.0, redOff + (blueDef - leagueAvgAllianceScore) + netShift);
-        double projBlue = Math.max(0.0, blueOff + (redDef - leagueAvgAllianceScore) - netShift);
+        double baseRedNp = Math.max(0.0, redOff + (blueDef - leagueAvgAllianceScore) + netShift);
+        double baseBlueNp = Math.max(0.0, blueOff + (redDef - leagueAvgAllianceScore) - netShift);
 
-        double margin = projRed - projBlue;
-        double redProb = 1.0 / (1.0 + Math.exp(-margin / 22.0));
+        double redFoulBonus = Math.max(0.0, b1.efoul + b2.efoul);
+        double blueFoulBonus = Math.max(0.0, r1.efoul + r2.efoul);
 
+        long seed = ((long) r1.number * 31 + r2.number) * 31 + ((long) b1.number * 31 + b2.number);
+        Random rng = new Random(seed);
+
+        int trials = 2000;
+        int redWins = 0;
+        double sumRedTotal = 0.0;
+        double sumBlueTotal = 0.0;
+
+        double redSigma = Math.max(8.0, Math.hypot(r1.sigma, r2.sigma) * 0.75);
+        double blueSigma = Math.max(8.0, Math.hypot(b1.sigma, b2.sigma) * 0.75);
+
+        double pBdR1 = Math.min(0.60, r1.breakdownRate / 100.0);
+        double pBdR2 = Math.min(0.60, r2.breakdownRate / 100.0);
+        double pBdB1 = Math.min(0.60, b1.breakdownRate / 100.0);
+        double pBdB2 = Math.min(0.60, b2.breakdownRate / 100.0);
+
+        double breakdownLoss = 1.0 - BREAKDOWN_THRESHOLD; // Scoring 65% of expected means losing 35%
+
+        for (int t = 0; t < trials; t++) {
+            double rScore = baseRedNp + rng.nextGaussian() * redSigma;
+            if (rng.nextDouble() < pBdR1) rScore -= breakdownLoss * r1.eaoc;
+            if (rng.nextDouble() < pBdR2) rScore -= breakdownLoss * r2.eaoc;
+            rScore = Math.max(0.0, rScore) + redFoulBonus * (0.5 + rng.nextDouble());
+
+            double bScore = baseBlueNp + rng.nextGaussian() * blueSigma;
+            if (rng.nextDouble() < pBdB1) bScore -= breakdownLoss * b1.eaoc;
+            if (rng.nextDouble() < pBdB2) bScore -= breakdownLoss * b2.eaoc;
+            bScore = Math.max(0.0, bScore) + blueFoulBonus * (0.5 + rng.nextDouble());
+
+            sumRedTotal += rScore;
+            sumBlueTotal += bScore;
+            if (rScore > bScore) redWins++;
+            else if (rScore == bScore && rng.nextBoolean()) redWins++;
+        }
+
+        double redProb = (redWins * 1000.0 / trials) / 10.0;
         return new MatchPrediction(
-            Math.round(projRed * 10.0) / 10.0,
-            Math.round(projBlue * 10.0) / 10.0,
-            Math.round(redProb * 1000.0) / 10.0,
-            Math.round((1.0 - redProb) * 1000.0) / 10.0
+            Math.round((sumRedTotal / trials) * 10.0) / 10.0,
+            Math.round((sumBlueTotal / trials) * 10.0) / 10.0,
+            Math.round(redFoulBonus * 10.0) / 10.0,
+            Math.round(blueFoulBonus * 10.0) / 10.0,
+            Math.round(redProb * 10.0) / 10.0,
+            Math.round((100.0 - redProb) * 10.0) / 10.0
         );
     }
 

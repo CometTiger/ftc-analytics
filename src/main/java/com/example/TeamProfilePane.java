@@ -45,6 +45,10 @@ public class TeamProfilePane extends VBox {
     private final Label eancVal = new Label("—");
     private final Label recordVal = new Label("—");
     private final Label highScoreVal = new Label("—");
+    private final Label efoulVal = new Label("—");
+    private final Label sigmaVal = new Label("—");
+    private final Label breakdownVal = new Label("—");
+
 
     private final ObservableList<EventHistoryRow> eventRows = FXCollections.observableArrayList();
     private final ObservableList<TeamMatchRow> matchRows = FXCollections.observableArrayList();
@@ -90,14 +94,24 @@ public class TeamProfilePane extends VBox {
      bannerBox.setStyle("-fx-background-color: #122236; -fx-border-color: #1E3A5F; -fx-border-radius: 8; -fx-background-radius: 8;");
 
         // 3. Row of 6 Stat Cards
-        HBox statsRow = new HBox(12,
+                // 3. Two Rows of KPI Stat Cards (Performance + Reliability & Fouls)
+        HBox topStatsRow = new HBox(12,
             buildStatCard("GLOBAL RANK", rankVal, "#38BDF8"),
             buildStatCard("eAOC", eaocVal, "#38BDF8"),
             buildStatCard("eADC", eadcVal, "#F59E0B"),
             buildStatCard("eANC", eancVal, "#34D399"),
-            buildStatCard("SEASON W-L-T", recordVal, "#E2E8F0"),
-            buildStatCard("HIGH SCORE (NP)", highScoreVal, "#A78BFA")
+            buildStatCard("SEASON W-L-T", recordVal, "#E2E8F0")
         );
+
+        HBox bottomStatsRow = new HBox(12,
+            buildStatCard("HIGH SCORE (NP)", highScoreVal, "#A78BFA"),
+            buildStatCard("eFOUL / MATCH", efoulVal, "#FB7185"),
+            buildStatCard("VOLATILITY (±σ)", sigmaVal, "#FBBF24"),
+            buildStatCard("BREAKDOWN RATE", breakdownVal, "#F87171")
+        );
+
+        VBox statsSection = new VBox(10, topStatsRow, bottomStatsRow);
+
 
         // 4. Sub-Tabs for Event History & Season Match Log
         TabPane subTabs = new TabPane();
@@ -110,7 +124,7 @@ public class TeamProfilePane extends VBox {
 
         VBox.setVgrow(subTabs, Priority.ALWAYS);
 
-        getChildren().addAll(searchBar, bannerBox, statsRow, subTabs);
+        getChildren().addAll(searchBar, bannerBox, statsSection, subTabs);
     }
 
     public void setGlobalCache(ObservableList<TeamStat> globalData) {
@@ -145,6 +159,10 @@ public class TeamProfilePane extends VBox {
         eaocVal.setText(cached != null ? String.valueOf(cached.calculatedRatingProperty().get()) : "—");
         eadcVal.setText(cached != null ? String.valueOf(cached.dprProperty().get()) : "—");
         eancVal.setText(cached != null ? String.valueOf(cached.ccwmProperty().get()) : "—");
+        efoulVal.setText(cached != null ? String.valueOf(cached.efoulProperty().get()) : "—");
+        sigmaVal.setText(cached != null ? "±" + cached.sigmaProperty().get() : "—");
+        breakdownVal.setText(cached != null ? cached.breakdownRateProperty().get() + "%" : "—");
+
 
         // Uses ONLY verified GraphQL fields from App.java
         String query = String.format(
@@ -248,7 +266,7 @@ public class TeamProfilePane extends VBox {
                 });
     }
 
-    private void fetchTeamMatchesAcrossEvents(int teamNumber, int season, List<String> codes, Map<String, String> eventNames) {
+        private void fetchTeamMatchesAcrossEvents(int teamNumber, int season, List<String> codes, Map<String, String> eventNames) {
         List<TeamMatchRow> collected = Collections.synchronizedList(new ArrayList<>());
         java.util.concurrent.atomic.AtomicInteger maxNpScore = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicInteger wins = new java.util.concurrent.atomic.AtomicInteger(0);
@@ -264,8 +282,14 @@ public class TeamProfilePane extends VBox {
             futures.add(httpClient.sendAsync(mReq, HttpResponse.BodyHandlers.ofString()).thenAccept(res -> {
                 String body = res.body();
                 if (body == null || !body.trim().startsWith("[")) return;
+                JsonArray matchesArr = JsonParser.parseString(body).getAsJsonArray();
+
+                // Build a temporary team map from the event's matches so RatingEngine can solve this event
+                Map<Integer, String> eventTeams = new LinkedHashMap<>();
                 int qNum = 1, pNum = 1;
-                for (JsonElement el : JsonParser.parseString(body).getAsJsonArray()) {
+                int evW = 0, evL = 0, evT = 0;
+
+                for (JsonElement el : matchesArr) {
                     JsonObject m = el.getAsJsonObject();
                     String level = m.has("tournamentLevel") && !m.get("tournamentLevel").isJsonNull() ? m.get("tournamentLevel").getAsString() : "Quals";
                     String label = "Quals".equalsIgnoreCase(level) ? "Q-" + (qNum++) : "P-" + (pNum++);
@@ -276,6 +300,7 @@ public class TeamProfilePane extends VBox {
                     for (JsonElement tEl : m.getAsJsonArray("teams")) {
                         JsonObject t = tEl.getAsJsonObject();
                         int num = t.get("teamNumber").getAsInt();
+                        eventTeams.putIfAbsent(num, "Team " + num);
                         String al = t.get("alliance").getAsString();
                         if (num == teamNumber) teamAlliance = al;
                         if ("Red".equalsIgnoreCase(al)) red.add(String.valueOf(num));
@@ -292,11 +317,30 @@ public class TeamProfilePane extends VBox {
                         int own = "Red".equalsIgnoreCase(teamAlliance) ? rNp : bNp;
                         int opp = "Red".equalsIgnoreCase(teamAlliance) ? bNp : rNp;
                         maxNpScore.updateAndGet(prev -> Math.max(prev, own));
-                        if (own > opp) { outcome = "WIN"; wins.incrementAndGet(); }
-                        else if (own < opp) { outcome = "LOSS"; losses.incrementAndGet(); }
-                        else { outcome = "TIE"; ties.incrementAndGet(); }
+                        if (own > opp) { outcome = "WIN"; wins.incrementAndGet(); evW++; }
+                        else if (own < opp) { outcome = "LOSS"; losses.incrementAndGet(); evL++; }
+                        else { outcome = "TIE"; ties.incrementAndGet(); evT++; }
                     }
                     collected.add(new TeamMatchRow(eventNames.getOrDefault(code, code), label, teamAlliance, String.join(" • ", red), String.join(" • ", blue), played ? rNp + " - " + bNp : "—", outcome));
+                }
+
+                // Solve event-specific eAOC, eADC, and eANC for this team
+                List<TeamStat> solved = RatingEngine.solveOpponentAdjustedRatings(eventTeams, Collections.emptyMap(), Collections.emptyMap(), matchesArr, 0.05);
+                TeamStat teamEvStat = solved.stream().filter(s -> s.numberProperty().get() == teamNumber).findFirst().orElse(null);
+
+                final String evRecord = evW + "-" + evL + "-" + evT;
+                if (teamEvStat != null) {
+                    Platform.runLater(() -> {
+                        for (EventHistoryRow row : eventRows) {
+                            if (row.code.get().equals(code)) {
+                                row.record.set(evRecord);
+                                row.opr.set(String.valueOf(teamEvStat.calculatedRatingProperty().get()));
+                                row.dpr.set(String.valueOf(teamEvStat.dprProperty().get()));
+                                row.ccwm.set(String.valueOf(teamEvStat.ccwmProperty().get()));
+                                break;
+                            }
+                        }
+                    });
                 }
             }));
         }
@@ -309,6 +353,7 @@ public class TeamProfilePane extends VBox {
                     statusLbl.setText("Loaded " + collected.size() + " matches across " + codes.size() + " events");
                 }));
     }
+
 
 
     private VBox buildStatCard(String title, Label valueLabel, String accentHex) {
@@ -324,19 +369,20 @@ public class TeamProfilePane extends VBox {
         return card;
     }
 
-    private TableView<EventHistoryRow> buildEventsTable() {
+        private TableView<EventHistoryRow> buildEventsTable() {
         TableView<EventHistoryRow> t = new TableView<>(eventRows);
         t.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         TableColumn<EventHistoryRow, String> c1 = new TableColumn<>("Code"); c1.setCellValueFactory(d -> d.getValue().code); c1.setMaxWidth(105);
         TableColumn<EventHistoryRow, String> c2 = new TableColumn<>("Event Name"); c2.setCellValueFactory(d -> d.getValue().name);
         TableColumn<EventHistoryRow, String> c3 = new TableColumn<>("Rank"); c3.setCellValueFactory(d -> d.getValue().rank); c3.setMaxWidth(75);
         TableColumn<EventHistoryRow, String> c4 = new TableColumn<>("W-L-T"); c4.setCellValueFactory(d -> d.getValue().record); c4.setMaxWidth(85);
-        TableColumn<EventHistoryRow, String> c5 = new TableColumn<>("OPR (NP)"); c5.setCellValueFactory(d -> d.getValue().opr); c5.setMaxWidth(95);
-        TableColumn<EventHistoryRow, String> c6 = new TableColumn<>("DPR (NP)"); c6.setCellValueFactory(d -> d.getValue().dpr); c6.setMaxWidth(95);
-        TableColumn<EventHistoryRow, String> c7 = new TableColumn<>("CCWM"); c7.setCellValueFactory(d -> d.getValue().ccwm); c7.setMaxWidth(95);
+        TableColumn<EventHistoryRow, String> c5 = new TableColumn<>("eAOC"); c5.setCellValueFactory(d -> d.getValue().opr); c5.setMaxWidth(95);
+        TableColumn<EventHistoryRow, String> c6 = new TableColumn<>("eADC"); c6.setCellValueFactory(d -> d.getValue().dpr); c6.setMaxWidth(95);
+        TableColumn<EventHistoryRow, String> c7 = new TableColumn<>("eANC"); c7.setCellValueFactory(d -> d.getValue().ccwm); c7.setMaxWidth(95);
         t.getColumns().addAll(c1, c2, c3, c4, c5, c6, c7);
         return t;
     }
+
 
     private TableView<TeamMatchRow> buildMatchesTable() {
         TableView<TeamMatchRow> t = new TableView<>(matchRows);

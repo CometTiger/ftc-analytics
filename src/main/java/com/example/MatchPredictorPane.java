@@ -27,7 +27,8 @@ public class MatchPredictorPane extends VBox {
     private final Label blueProbLbl = new Label("50.0%");
     private final Label redBreakdownLbl = new Label("Combined eAOC: —  |  eADC: —  |  eANC: —");
     private final Label blueBreakdownLbl = new Label("Combined eAOC: —  |  eADC: —  |  eANC: —");
-    private final ProgressBar probBar = new ProgressBar(0.5);
+    private final Region redBarSegment = new Region();
+private final Region blueBarSegment = new Region();
 
     public MatchPredictorPane(ObservableList<TeamStat> globalCache) {
         this.globalCache = globalCache;
@@ -110,14 +111,25 @@ public class MatchPredictorPane extends VBox {
         HBox scoresRow = new HBox(20, redSide, s1, vsLbl, s2, blueSide);
         scoresRow.setAlignment(Pos.CENTER);
 
-        probBar.setMaxWidth(Double.MAX_VALUE);
-        probBar.setPrefHeight(14);
-        probBar.setStyle("-fx-accent: #EF4444; -fx-control-inner-background: #3B82F6;");
+             redBarSegment.setPrefHeight(14);
+     redBarSegment.setStyle("-fx-background-color: #EF4444; -fx-background-radius: 7 0 0 7;");
+     blueBarSegment.setPrefHeight(14);
+     blueBarSegment.setStyle("-fx-background-color: #3B82F6; -fx-background-radius: 0 7 7 0;");
 
-        VBox card = new VBox(14, scoresRow, probBar);
-        card.setPadding(new Insets(18));
-        card.setStyle("-fx-background-color: #122236; -fx-border-color: #1E3A5F; -fx-border-radius: 10; -fx-background-radius: 10;");
-        return card;
+     HBox splitBar = new HBox(redBarSegment, blueBarSegment);
+     splitBar.setPrefHeight(14);
+     splitBar.setMaxWidth(Double.MAX_VALUE);
+     splitBar.setStyle("-fx-background-color: #0E1B2B; -fx-background-radius: 7;");
+
+     // Bind widths dynamically to Red's win percentage
+     redBarSegment.prefWidthProperty().bind(splitBar.widthProperty().multiply(0.5));
+     blueBarSegment.prefWidthProperty().bind(splitBar.widthProperty().multiply(0.5));
+
+     VBox card = new VBox(14, scoresRow, splitBar);
+     card.setPadding(new Insets(18));
+     card.setStyle("-fx-background-color: #122236; -fx-border-color: #1E3A5F; -fx-border-radius: 10; -fx-background-radius: 10;");
+     return card;
+
     }
 
     public void runPrediction() {
@@ -138,10 +150,23 @@ public class MatchPredictorPane extends VBox {
         blueScoreLbl.setText(String.valueOf(pred.blueScore));
         redProbLbl.setText(pred.redWinProb + "% Win");
         blueProbLbl.setText(pred.blueWinProb + "% Win");
-        probBar.setProgress(pred.redWinProb / 100.0);
+             double redFraction = pred.redWinProb / 100.0;
+     HBox parentBar = (HBox) redBarSegment.getParent();
+     redBarSegment.prefWidthProperty().bind(parentBar.widthProperty().multiply(redFraction));
+     blueBarSegment.prefWidthProperty().bind(parentBar.widthProperty().multiply(1.0 - redFraction));
 
-        redBreakdownLbl.setText(String.format("Combined eAOC: %.1f  |  eADC: %.1f  |  eANC: %.1f", r1.eaoc + r2.eaoc, r1.eadc + r2.eadc, r1.eanc + r2.eanc));
-        blueBreakdownLbl.setText(String.format("Combined eAOC: %.1f  |  eADC: %.1f  |  eANC: %.1f", b1.eaoc + b2.eaoc, b1.eadc + b2.eadc, b1.eanc + b2.eanc));
+
+                redBreakdownLbl.setText(String.format(
+            "eAOC: %.1f  |  eADC: %.1f  |  Fouls Given: +%.1f to Blue  |  Breakdown Risk: %.1f%%",
+            r1.eaoc + r2.eaoc, r1.eadc + r2.eadc, pred.blueFoulsAwarded,
+            100.0 * (1.0 - (1.0 - r1.breakdownRate / 100.0) * (1.0 - r2.breakdownRate / 100.0))
+        ));
+        blueBreakdownLbl.setText(String.format(
+            "eAOC: %.1f  |  eADC: %.1f  |  Fouls Given: +%.1f to Red  |  Breakdown Risk: %.1f%%",
+            b1.eaoc + b2.eaoc, b1.eadc + b2.eadc, pred.redFoulsAwarded,
+            100.0 * (1.0 - (1.0 - b1.breakdownRate / 100.0) * (1.0 - b2.breakdownRate / 100.0))
+        ));
+
     }
 
     private CoreRatingSolver.RawTeamResult findTeam(String rawNum, Label nameLbl) {
