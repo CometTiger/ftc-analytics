@@ -14,6 +14,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
+import javafx.scene.image.ImageView;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -26,6 +27,9 @@ public class TeamProfilePane extends VBox {
     private final HttpClient httpClient;
     private final String graphqlUrl;
     private final String restEventsUrl;
+    private final ImageView teamAvatarView = new ImageView();
+
+
 
     private final TextField teamInput = new TextField("7289");
     private final ComboBox<Integer> seasonBox = new ComboBox<>(FXCollections.observableArrayList(2026, 2025, 2024, 2023));
@@ -45,6 +49,7 @@ public class TeamProfilePane extends VBox {
     private final ObservableList<EventHistoryRow> eventRows = FXCollections.observableArrayList();
     private final ObservableList<TeamMatchRow> matchRows = FXCollections.observableArrayList();
     private ObservableList<TeamStat> globalCache = FXCollections.observableArrayList();
+    private final ObservableList<TeamAwardRow> awardRows = FXCollections.observableArrayList();
 
     public TeamProfilePane(HttpClient httpClient, String graphqlUrl, String restEventsUrl) {
         this.httpClient = httpClient;
@@ -74,9 +79,15 @@ public class TeamProfilePane extends VBox {
         // 2. Team Identity Banner
         teamTitleLbl.setStyle("-fx-font-size: 20px; -fx-font-weight: bold; -fx-text-fill: white;");
         teamMetaLbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #7CC8FF;");
-        VBox bannerBox = new VBox(4, teamTitleLbl, teamMetaLbl);
-        bannerBox.setPadding(new Insets(12, 16, 12, 16));
-        bannerBox.setStyle("-fx-background-color: #122236; -fx-border-color: #1E3A5F; -fx-border-radius: 8; -fx-background-radius: 8;");
+             teamAvatarView.setFitWidth(54);
+     teamAvatarView.setFitHeight(54);
+     teamAvatarView.setPreserveRatio(true);
+
+     VBox textStack = new VBox(4, teamTitleLbl, teamMetaLbl);
+     HBox bannerBox = new HBox(14, teamAvatarView, textStack);
+     bannerBox.setAlignment(Pos.CENTER_LEFT);
+     bannerBox.setPadding(new Insets(12, 16, 12, 16));
+     bannerBox.setStyle("-fx-background-color: #122236; -fx-border-color: #1E3A5F; -fx-border-radius: 8; -fx-background-radius: 8;");
 
         // 3. Row of 6 Stat Cards
         HBox statsRow = new HBox(12,
@@ -92,9 +103,11 @@ public class TeamProfilePane extends VBox {
         TabPane subTabs = new TabPane();
         subTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         subTabs.getTabs().addAll(
-            new Tab("Event History", buildEventsTable()),
-            new Tab("All Season Matches", buildMatchesTable())
-        );
+    new Tab("Event History", buildEventsTable()),
+    new Tab("All Season Matches", buildMatchesTable()),
+    new Tab("Season Awards", buildTeamAwardsTable())
+);
+
         VBox.setVgrow(subTabs, Priority.ALWAYS);
 
         getChildren().addAll(searchBar, bannerBox, statsRow, subTabs);
@@ -135,9 +148,11 @@ public class TeamProfilePane extends VBox {
 
         // Uses ONLY verified GraphQL fields from App.java
         String query = String.format(
-            "{\"query\":\"query { teamByNumber(number: %d) { name location { city state country } events(season: %d) { eventCode event { name } stats { ... on TeamEventStats%d { rank opr { totalPointsNp } } } } } }\"}",
+            "{\"query\":\"query { teamByNumber(number: %d) { name website location { city state country } events(season: %d) { eventCode event { name } awards { type placement personName } stats { ... on TeamEventStats%d { rank opr { totalPointsNp } } } } } }\"}",
             teamNumber, season, season
         );
+
+
 
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(graphqlUrl))
@@ -172,9 +187,15 @@ public class TeamProfilePane extends VBox {
                             }
                         }
                     }
+                                        if (teamObj.has("website") && !teamObj.get("website").isJsonNull()) {
+                        TeamAvatarCache.registerTeamWebsite(teamNumber, teamObj.get("website").getAsString());
+                    }
+                    Platform.runLater(() -> TeamAvatarCache.loadInto(teamNumber, season, teamAvatarView::setImage));
+
                     String metaText = locParts.isEmpty() ? "Location Unknown" : String.join(", ", locParts);
 
                     List<EventHistoryRow> parsedEvents = new ArrayList<>();
+                    List<TeamAwardRow> parsedAwards = new ArrayList<>();
                     List<String> eventCodes = new ArrayList<>();
                     Map<String, String> eventNames = new HashMap<>();
 
@@ -199,6 +220,17 @@ public class TeamProfilePane extends VBox {
                                 if (st.has("dpr") && !st.get("dpr").isJsonNull()) dpr = Math.round(st.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                             }
                             parsedEvents.add(new EventHistoryRow(code, evName, rank > 0 ? "#" + rank : "—", "—", opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
+                                 if (entry.has("awards") && !entry.get("awards").isJsonNull()) {
+         for (JsonElement aEl : entry.getAsJsonArray("awards")) {
+             JsonObject a = aEl.getAsJsonObject();
+             String rawType = a.has("type") && !a.get("type").isJsonNull() ? a.get("type").getAsString() : "Award";
+             int place = a.has("placement") && !a.get("placement").isJsonNull() ? a.get("placement").getAsInt() : 0;
+             String placeStr = place == 1 ? "1st Place / Winner" : (place > 0 ? place + "th Place" : "—");
+             String person = a.has("personName") && !a.get("personName").isJsonNull() ? a.get("personName").getAsString() : "";
+             parsedAwards.add(new TeamAwardRow(evName, rawType + " Award", placeStr, person));
+         }
+     }
+
                         }
                     }
 
@@ -354,4 +386,25 @@ public class TeamProfilePane extends VBox {
             this.result = new SimpleStringProperty(result);
         }
     }
+     private TableView<TeamAwardRow> buildTeamAwardsTable() {
+     TableView<TeamAwardRow> t = new TableView<>(awardRows);
+     t.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+     TableColumn<TeamAwardRow, String> c1 = new TableColumn<>("Event"); c1.setCellValueFactory(d -> d.getValue().event);
+     TableColumn<TeamAwardRow, String> c2 = new TableColumn<>("Award"); c2.setCellValueFactory(d -> d.getValue().award);
+     TableColumn<TeamAwardRow, String> c3 = new TableColumn<>("Placement"); c3.setCellValueFactory(d -> d.getValue().placement); c3.setMaxWidth(155);
+     TableColumn<TeamAwardRow, String> c4 = new TableColumn<>("Individual"); c4.setCellValueFactory(d -> d.getValue().person); c4.setMaxWidth(160);
+     t.getColumns().addAll(c1, c2, c3, c4);
+     return t;
+ }
+
+ public static class TeamAwardRow {
+     final StringProperty event, award, placement, person;
+     TeamAwardRow(String event, String award, String placement, String person) {
+         this.event = new SimpleStringProperty(event);
+         this.award = new SimpleStringProperty(award);
+         this.placement = new SimpleStringProperty(placement);
+         this.person = new SimpleStringProperty(person);
+     }
+ }
+
 }

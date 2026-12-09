@@ -151,11 +151,13 @@ public class MatchPredictorPane extends VBox {
                 if (t.numberProperty().get() == num) {
                     nameLbl.setText(t.nameProperty().get() + " (#" + t.rankProperty().get() + ")");
                     return new CoreRatingSolver.RawTeamResult(
-                        t.rankProperty().get(), num, t.nameProperty().get(),
-                        t.countryProperty().get(), t.regionProperty().get(),
-                        (int) t.rawMetricProperty().get(),
-                        t.calculatedRatingProperty().get(), t.dprProperty().get(), t.ccwmProperty().get()
-                    );
+    t.rankProperty().get(), num, t.nameProperty().get(),
+    t.countryProperty().get(), t.regionProperty().get(),
+    (int) t.rawMetricProperty().get(),
+    t.calculatedRatingProperty().get(), t.dprProperty().get(), t.ccwmProperty().get(),
+    t.efoulProperty().get(), t.sigmaProperty().get(), t.breakdownRateProperty().get()
+);
+
                 }
             }
             nameLbl.setText("Not in cached rankings");

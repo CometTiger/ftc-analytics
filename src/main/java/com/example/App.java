@@ -223,16 +223,17 @@ public class App extends Application {
         Platform.runLater(() -> statusLabel.setText("Fetching " + season + " teams & event list..."));
 
         // Step 1: One fast GraphQL call for all team names/countries + played event codes (no nested matches = no complexity cap!)
-        String metaQuery = String.format(
-            "{\"query\":\"query { teamsSearch(limit: 15000) { number name location { country } } eventsSearch(season: %d, hasMatches: true, limit: 2000%s) { code regionCode } }\"}",
+        String query = String.format(
+            "{\"query\":\"query { teamsSearch(limit: 15000) { number name website location { country } } eventsSearch(season: %d, hasMatches: true, limit: 2000%s) { code regionCode } }\"}",
             season, regionArg
         );
+
 
         HttpRequest metaReq = HttpRequest.newBuilder()
                 .uri(URI.create(GRAPHQL_URL))
                 .header("Content-Type", "application/json")
                 .timeout(java.time.Duration.ofSeconds(25))
-                .POST(HttpRequest.BodyPublishers.ofString(metaQuery))
+                .POST(HttpRequest.BodyPublishers.ofString(query))
                 .build();
 
         httpClient.sendAsync(metaReq, HttpResponse.BodyHandlers.ofString())
@@ -261,6 +262,10 @@ public class App extends Application {
                                     allTeamCountries.put(num, loc.get("country").getAsString());
                                 }
                             }
+                            if (t.has("website") && !t.get("website").isJsonNull()) {
+                                TeamAvatarCache.registerTeamWebsite(num, t.get("website").getAsString());
+                            }
+
                         }
                     }
 
@@ -511,7 +516,7 @@ public class App extends Application {
                                 if (stats.has("opr") && !stats.get("opr").isJsonNull()) opr = Math.round(stats.getAsJsonObject("opr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                                 if (stats.has("dpr") && !stats.get("dpr").isJsonNull()) dpr = Math.round(stats.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                             }
-                            history.add(new TeamStat(rank, teamNum, label, "", "", rank, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
+                            history.add(new TeamStat(rank, teamNum, label, "", "", rank, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0, dpr, dpr, dpr));
                         }
                         return history;
                     })
@@ -571,7 +576,7 @@ public class App extends Application {
                     if (stats.has("opr") && !stats.get("opr").isJsonNull()) opr = Math.round(stats.getAsJsonObject("opr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                     if (stats.has("dpr") && !stats.get("dpr").isJsonNull()) dpr = Math.round(stats.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                 }
-                history.add(new TeamStat(rank, teamNum, label, "", "", rank, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
+                history.add(new TeamStat(rank, teamNum, label, "", "", rank, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0, dpr, dpr, dpr));
             }
             return history;
         }

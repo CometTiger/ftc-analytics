@@ -11,12 +11,17 @@ public class CoreRatingSolver {
         public final int[] blueTeams;
         public final double redScoreNp;
         public final double blueScoreNp;
+        public final double redFoulsCommitted;
+        public final double blueFoulsCommitted;
 
-        public MatchInput(int[] redTeams, int[] blueTeams, double redScoreNp, double blueScoreNp) {
+        public MatchInput(int[] redTeams, int[] blueTeams, double redScoreNp, double blueScoreNp,
+                          double redFoulsCommitted, double blueFoulsCommitted) {
             this.redTeams = redTeams;
             this.blueTeams = blueTeams;
             this.redScoreNp = redScoreNp;
             this.blueScoreNp = blueScoreNp;
+            this.redFoulsCommitted = redFoulsCommitted;
+            this.blueFoulsCommitted = blueFoulsCommitted;
         }
     }
 
@@ -30,9 +35,13 @@ public class CoreRatingSolver {
         public final double eaoc;
         public final double eadc;
         public final double eanc;
+        public final double efoul;
+        public final double sigma;
+        public final double breakdownRate;
 
         public RawTeamResult(int rank, int number, String name, String country, String region,
-                             int matches, double eaoc, double eadc, double eanc) {
+                             int matches, double eaoc, double eadc, double eanc,
+                             double efoul, double sigma, double breakdownRate) {
             this.rank = rank;
             this.number = number;
             this.name = name;
@@ -42,6 +51,9 @@ public class CoreRatingSolver {
             this.eaoc = eaoc;
             this.eadc = eadc;
             this.eanc = eanc;
+            this.efoul = efoul;
+            this.sigma = sigma;
+            this.breakdownRate = breakdownRate;
         }
     }
 
@@ -62,6 +74,7 @@ public class CoreRatingSolver {
         List<int[]> oppIndicesList = new ArrayList<>();
         List<Double> rawOwnScores = new ArrayList<>();
         List<Double> rawOppScores = new ArrayList<>();
+        List<Double> rawOwnFouls = new ArrayList<>();
 
         for (MatchInput m : matches) {
             List<Integer> redIdx = new ArrayList<>(2);
@@ -84,15 +97,17 @@ public class CoreRatingSolver {
 
             ownIndicesList.add(redArr); oppIndicesList.add(blueArr);
             rawOwnScores.add(m.redScoreNp); rawOppScores.add(m.blueScoreNp);
+            rawOwnFouls.add(m.redFoulsCommitted);
 
             ownIndicesList.add(blueArr); oppIndicesList.add(redArr);
             rawOwnScores.add(m.blueScoreNp); rawOppScores.add(m.redScoreNp);
+            rawOwnFouls.add(m.blueFoulsCommitted);
         }
         List<RawTeamResult> results = new ArrayList<>();
         int nRows = ownIndicesList.size();
         if (nRows == 0 || nTeams == 0) {
             for (int num : teamList) {
-                results.add(new RawTeamResult(0, num, teamNames.get(num), teamCountries.getOrDefault(num, ""), teamRegions.getOrDefault(num, ""), 0, 0.0, 0.0, 0.0));
+                results.add(new RawTeamResult(0, num, teamNames.get(num), teamCountries.getOrDefault(num, ""), teamRegions.getOrDefault(num, ""), 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
             }
             return results;
         }
@@ -104,15 +119,18 @@ public class CoreRatingSolver {
         double[][] equalWeights = new double[nRows][];
         double[] sOwnArr = new double[nRows];
         double[] sOppArr = new double[nRows];
+        double[] foulArr = new double[nRows];
         for (int r = 0; r < nRows; r++) {
             equalWeights[r] = new double[ownIndicesList.get(r).length];
             Arrays.fill(equalWeights[r], 1.0);
             sOwnArr[r] = rawOwnScores.get(r);
             sOppArr[r] = rawOppScores.get(r);
+            foulArr[r] = rawOwnFouls.get(r);
         }
 
         double[] oprVec = solveSparseCG(ownIndicesList, equalWeights, sOwnArr, nTeams, lambda);
         double[] dprVec = solveSparseCG(ownIndicesList, equalWeights, sOppArr, nTeams, lambda);
+        double[] foulVec = solveSparseCG(ownIndicesList, equalWeights, foulArr, nTeams, lambda);
 
         double[] adjOwn = new double[nRows];
         double[] adjOpp = new double[nRows];
@@ -153,16 +171,85 @@ public class CoreRatingSolver {
             dprVec = solveSparseCG(ownIndicesList, defWeights, adjOpp, nTeams, lambda);
         }
 
+        // Compute per-team score volatility (sigma) and extreme failure (<50% projected) rate
+        double[] sqErrorSum = new double[nTeams];
+        int[] breakdownCounts = new int[nTeams];
+
+        for (int r = 0; r < nRows; r++) {
+            double projOwn = 0.0;
+            for (int idx : ownIndicesList.get(r)) projOwn += oprVec[idx];
+            double oppDpr = 0.0;
+            for (int oppIdx : oppIndicesList.get(r)) oppDpr += dprVec[oppIdx];
+            double expectedMatchScore = Math.max(10.0, projOwn + (oppDpr - eventAvg));
+
+            double diff = sOwnArr[r] - expectedMatchScore;
+            boolean isBreakdown = sOwnArr[r] < (0.5 * expectedMatchScore);
+
+            for (int idx : ownIndicesList.get(r)) {
+                sqErrorSum[idx] += diff * diff;
+                if (isBreakdown) breakdownCounts[idx]++;
+            }
+        }
+
         for (int i = 0; i < nTeams; i++) {
             int num = teamList.get(i);
+            int mCount = matchCounts[i];
             double opr = Math.round(oprVec[i] * 10.0) / 10.0;
             double dpr = Math.round(dprVec[i] * 10.0) / 10.0;
-            results.add(new RawTeamResult(0, num, teamNames.get(num), teamCountries.getOrDefault(num, ""), teamRegions.getOrDefault(num, ""), matchCounts[i], opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
+            double efoul = Math.round(Math.max(0.0, foulVec[i]) * 10.0) / 10.0;
+            double sigma = mCount > 0 ? Math.round(Math.sqrt(sqErrorSum[i] / mCount) * 10.0) / 10.0 : 0.0;
+            double bdRate = mCount > 0 ? Math.round((breakdownCounts[i] * 1000.0 / mCount)) / 10.0 : 0.0;
+
+            results.add(new RawTeamResult(0, num, teamNames.get(num),
+                    teamCountries.getOrDefault(num, ""), teamRegions.getOrDefault(num, ""),
+                    mCount, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0, efoul, sigma, bdRate));
         }
 
         results.sort((a, b) -> Double.compare(b.eaoc, a.eaoc));
         for (int i = 0; i < results.size(); i++) results.get(i).rank = i + 1;
         return results;
+    }
+
+    public static class MatchPrediction {
+        public final double redScore;
+        public final double blueScore;
+        public final double redWinProb;
+        public final double blueWinProb;
+
+        public MatchPrediction(double redScore, double blueScore, double redWinProb, double blueWinProb) {
+            this.redScore = redScore;
+            this.blueScore = blueScore;
+            this.redWinProb = redWinProb;
+            this.blueWinProb = blueWinProb;
+        }
+    }
+
+    public static MatchPrediction predictMatch(
+            RawTeamResult r1, RawTeamResult r2,
+            RawTeamResult b1, RawTeamResult b2,
+            double leagueAvgAllianceScore) {
+
+        double redOff = r1.eaoc + r2.eaoc;
+        double redDef = r1.eadc + r2.eadc;
+        double redNet = r1.eanc + r2.eanc;
+
+        double blueOff = b1.eaoc + b2.eaoc;
+        double blueDef = b1.eadc + b2.eadc;
+        double blueNet = b1.eanc + b2.eanc;
+
+        double netShift = 0.05 * (redNet - blueNet);
+        double projRed = Math.max(0.0, redOff + (blueDef - leagueAvgAllianceScore) + netShift);
+        double projBlue = Math.max(0.0, blueOff + (redDef - leagueAvgAllianceScore) - netShift);
+
+        double margin = projRed - projBlue;
+        double redProb = 1.0 / (1.0 + Math.exp(-margin / 22.0));
+
+        return new MatchPrediction(
+            Math.round(projRed * 10.0) / 10.0,
+            Math.round(projBlue * 10.0) / 10.0,
+            Math.round(redProb * 1000.0) / 10.0,
+            Math.round((1.0 - redProb) * 1000.0) / 10.0
+        );
     }
 
     private static double[] solveSparseCG(List<int[]> ownIndicesList, double[][] weights, double[] scores, int nTeams, double lambda) {
@@ -209,46 +296,4 @@ public class CoreRatingSolver {
         }
         return x;
     }
-        public static class MatchPrediction {
-        public final double redScore;
-        public final double blueScore;
-        public final double redWinProb;
-        public final double blueWinProb;
-
-        public MatchPrediction(double redScore, double blueScore, double redWinProb, double blueWinProb) {
-            this.redScore = redScore;
-            this.blueScore = blueScore;
-            this.redWinProb = redWinProb;
-            this.blueWinProb = blueWinProb;
-        }
-    }
-
-    public static MatchPrediction predictMatch(
-            RawTeamResult r1, RawTeamResult r2,
-            RawTeamResult b1, RawTeamResult b2,
-            double leagueAvgAllianceScore) {
-
-        double redOff = r1.eaoc + r2.eaoc;
-        double redDef = r1.eadc + r2.eadc;
-        double redNet = r1.eanc + r2.eanc;
-
-        double blueOff = b1.eaoc + b2.eaoc;
-        double blueDef = b1.eadc + b2.eadc;
-        double blueNet = b1.eanc + b2.eanc;
-
-        double netShift = 0.05 * (redNet - blueNet);
-        double projRed = Math.max(0.0, redOff + (blueDef - leagueAvgAllianceScore) + netShift);
-        double projBlue = Math.max(0.0, blueOff + (redDef - leagueAvgAllianceScore) - netShift);
-
-        double margin = projRed - projBlue;
-        double redProb = 1.0 / (1.0 + Math.exp(-margin / 22.0));
-
-        return new MatchPrediction(
-            Math.round(projRed * 10.0) / 10.0,
-            Math.round(projBlue * 10.0) / 10.0,
-            Math.round(redProb * 1000.0) / 10.0,
-            Math.round((1.0 - redProb) * 1000.0) / 10.0
-        );
-    }
-
 }

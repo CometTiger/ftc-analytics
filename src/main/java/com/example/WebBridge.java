@@ -56,7 +56,8 @@ public class WebBridge {
         JSArrayReader<JsMatch> jsMatches = payload.getMatches();
         for (int i = 0; i < jsMatches.getLength(); i++) {
             JsMatch m = jsMatches.get(i);
-            matches.add(new CoreRatingSolver.MatchInput(m.getRed(), m.getBlue(), m.getRedNp(), m.getBlueNp()));
+            matches.add(new CoreRatingSolver.MatchInput(m.getRed(), m.getBlue(), m.getRedNp(), m.getBlueNp(), 0.0, 0.0));
+
         }
 
         List<CoreRatingSolver.RawTeamResult> results = CoreRatingSolver.solve(names, countries, regions, matches, lambda);
@@ -87,10 +88,10 @@ public class WebBridge {
             double b2Eaoc, double b2Eadc, double b2Eanc,
             double leagueAvgAlliance) {
 
-        CoreRatingSolver.RawTeamResult r1 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, r1Eaoc, r1Eadc, r1Eanc);
-        CoreRatingSolver.RawTeamResult r2 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, r2Eaoc, r2Eadc, r2Eanc);
-        CoreRatingSolver.RawTeamResult b1 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, b1Eaoc, b1Eadc, b1Eanc);
-        CoreRatingSolver.RawTeamResult b2 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, b2Eaoc, b2Eadc, b2Eanc);
+        CoreRatingSolver.RawTeamResult r1 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, r1Eaoc, r1Eadc, r1Eanc, leagueAvgAlliance, leagueAvgAlliance, leagueAvgAlliance);
+        CoreRatingSolver.RawTeamResult r2 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, r2Eaoc, r2Eadc, r2Eanc, leagueAvgAlliance, leagueAvgAlliance, leagueAvgAlliance);
+        CoreRatingSolver.RawTeamResult b1 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, b1Eaoc, b1Eadc, b1Eanc, leagueAvgAlliance, leagueAvgAlliance, leagueAvgAlliance);
+        CoreRatingSolver.RawTeamResult b2 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, b2Eaoc, b2Eadc, b2Eanc, leagueAvgAlliance, leagueAvgAlliance, leagueAvgAlliance);
 
         CoreRatingSolver.MatchPrediction p = CoreRatingSolver.predictMatch(r1, r2, b1, b2, leagueAvgAlliance);
         return "{\"redScore\":" + p.redScore + ",\"blueScore\":" + p.blueScore

@@ -22,19 +22,20 @@ import java.util.*;
 
 public class EventDetailsPane extends TabPane {
 
+    private final ObservableList<AwardRow> eventAwards = FXCollections.observableArrayList();
     private final ObservableList<MatchRow> qualMatches = FXCollections.observableArrayList();
     private final Pane connectorLayer = new Pane();
     private final VBox bracketsStack = new VBox(32);
     private final Map<Integer, VBox> cardByMatchNum = new LinkedHashMap<>();
     private Map<Integer, List<MatchRow>> currentSeriesMap = new TreeMap<>();
 
-    public EventDetailsPane(TableView<RatingEngine.TeamStat> ratingsTable) {
+        public EventDetailsPane(TableView<RatingEngine.TeamStat> ratingsTable) {
         setTabClosingPolicy(TabClosingPolicy.UNAVAILABLE);
 
         Tab ratingsTab = new Tab("Team Ratings", ratingsTable);
         Tab qualsTab = new Tab("Qualification Matches", buildQualsTable());
 
-                connectorLayer.setMouseTransparent(true);
+        connectorLayer.setMouseTransparent(true);
         connectorLayer.setManaged(false);
         bracketsStack.setPadding(new Insets(20));
 
@@ -51,8 +52,10 @@ public class EventDetailsPane extends TabPane {
             }
         });
 
-        getTabs().addAll(ratingsTab, qualsTab, playoffsTab);
+        Tab awardsTab = new Tab("Awards", buildAwardsTable());
+        getTabs().addAll(ratingsTab, qualsTab, playoffsTab, awardsTab);
     }
+
 
     public void updateMatches(JsonArray matchesArr) {
         qualMatches.clear();
@@ -435,4 +438,72 @@ public class EventDetailsPane extends TabPane {
             this.blueScoreText = new SimpleStringProperty(played ? String.valueOf(blueScore) : "—");
         }
     }
+     public void updateAwards(JsonArray awardsArr, Map<Integer, String> teamNames) {
+     eventAwards.clear();
+     if (awardsArr == null) return;
+
+     for (JsonElement el : awardsArr) {
+         if (el == null || el.isJsonNull()) continue;
+         JsonObject a = el.getAsJsonObject();
+
+         String type = a.has("type") && !a.get("type").isJsonNull() ? formatAwardType(a.get("type").getAsString()) : "Award";
+         int place = a.has("placement") && !a.get("placement").isJsonNull() ? a.get("placement").getAsInt() : 0;
+         String placeText = switch (place) {
+             case 1 -> "1st Place / Winner";
+             case 2 -> "2nd Place";
+             case 3 -> "3rd Place";
+             default -> place > 0 ? place + "th Place" : "—";
+         };
+
+         int teamNum = a.has("teamNumber") && !a.get("teamNumber").isJsonNull() ? a.get("teamNumber").getAsInt() : 0;
+         String teamStr = teamNum > 0 ? teamNum + " — " + teamNames.getOrDefault(teamNum, "Team " + teamNum) : "—";
+         String person = a.has("personName") && !a.get("personName").isJsonNull() ? a.get("personName").getAsString() : "";
+
+         eventAwards.add(new AwardRow(type, placeText, teamStr, person));
+     }
+ }
+
+ private String formatAwardType(String raw) {
+     return switch (raw) {
+         case "DeansListFinalist" -> "Dean's List Finalist";
+         case "DeansListSemiFinalist" -> "Dean's List Semi-Finalist";
+         case "DeansListWinner" -> "Dean's List Winner";
+         case "TopRanked" -> "Top Ranked";
+         default -> raw + " Award";
+     };
+ }
+
+ private TableView<AwardRow> buildAwardsTable() {
+     TableView<AwardRow> table = new TableView<>(eventAwards);
+     table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+     TableColumn<AwardRow, String> awardCol = new TableColumn<>("Award");
+     awardCol.setCellValueFactory(d -> d.getValue().award);
+     awardCol.setMinWidth(180);
+
+     TableColumn<AwardRow, String> placeCol = new TableColumn<>("Placement");
+     placeCol.setCellValueFactory(d -> d.getValue().placement);
+     placeCol.setMaxWidth(155);
+
+     TableColumn<AwardRow, String> teamCol = new TableColumn<>("Recipient Team");
+     teamCol.setCellValueFactory(d -> d.getValue().team);
+
+     TableColumn<AwardRow, String> personCol = new TableColumn<>("Individual");
+     personCol.setCellValueFactory(d -> d.getValue().person);
+     personCol.setMaxWidth(170);
+
+     table.getColumns().addAll(awardCol, placeCol, teamCol, personCol);
+     return table;
+ }
+
+ public static class AwardRow {
+     final StringProperty award, placement, team, person;
+     AwardRow(String award, String placement, String team, String person) {
+         this.award = new SimpleStringProperty(award);
+         this.placement = new SimpleStringProperty(placement);
+         this.team = new SimpleStringProperty(team);
+         this.person = new SimpleStringProperty(person);
+     }
+ }
+
 }
