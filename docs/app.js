@@ -53,6 +53,34 @@ document.querySelectorAll(".sub-tab").forEach(btn => {
   });
 });
 
+async function fillMissingTeamNames(teamMap) {
+  const missing = Object.entries(teamMap)
+    .filter(([num, info]) => info.name === `Team ${num}`)
+    .map(([num]) => Number(num));
+
+  if (!missing.length) return;
+  setStatus(`Fetching ${missing.length} names...`);
+
+  for (let i = 0; i < missing.length; i += 50) {
+    const slice = missing.slice(i, i + 50);
+    const fields = slice.map((num, idx) => `t${idx}: teamByNumber(number: ${num}) { name location { country } }`).join(" ");
+    try {
+      const res = await fetch(GRAPHQL_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: `query { ${fields} }` })
+      });
+      const data = (await res.json()).data || {};
+      slice.forEach((num, idx) => {
+        const info = data[`t${idx}`];
+        if (info?.name) teamMap[num].name = info.name;
+        if (info?.location?.country) teamMap[num].country = info.location.country;
+      });
+    } catch (_) {}
+  }
+}
+
+
 async function loadGlobalRankings() {
   const season = parseInt(document.getElementById("global-season").value);
   const region = document.getElementById("global-region").value;
@@ -85,7 +113,7 @@ async function loadGlobalRankings() {
       setStatus(`Loaded ${++done}/${events.length}`);
     }));
   }
-
+  await fillMissingTeamNames(teamMap);
   setStatus("Solving ratings...");
   globalCache = solveRatings(teamMap, allMatches, 0.25);
   renderGlobalTable();
