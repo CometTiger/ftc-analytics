@@ -35,7 +35,7 @@ import java.util.*;
 
 public class App extends Application {
 
-    private static final String CURRENT_VERSION = "v0.2.1";
+    private static final String CURRENT_VERSION = "v0.3.0";
     private static final String GITHUB_REPO = "CometTiger/ftc-analytics";
 
     private EventDetailsPane eventDetailsPane;
