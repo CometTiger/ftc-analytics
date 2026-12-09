@@ -209,4 +209,46 @@ public class CoreRatingSolver {
         }
         return x;
     }
+        public static class MatchPrediction {
+        public final double redScore;
+        public final double blueScore;
+        public final double redWinProb;
+        public final double blueWinProb;
+
+        public MatchPrediction(double redScore, double blueScore, double redWinProb, double blueWinProb) {
+            this.redScore = redScore;
+            this.blueScore = blueScore;
+            this.redWinProb = redWinProb;
+            this.blueWinProb = blueWinProb;
+        }
+    }
+
+    public static MatchPrediction predictMatch(
+            RawTeamResult r1, RawTeamResult r2,
+            RawTeamResult b1, RawTeamResult b2,
+            double leagueAvgAllianceScore) {
+
+        double redOff = r1.eaoc + r2.eaoc;
+        double redDef = r1.eadc + r2.eadc;
+        double redNet = r1.eanc + r2.eanc;
+
+        double blueOff = b1.eaoc + b2.eaoc;
+        double blueDef = b1.eadc + b2.eadc;
+        double blueNet = b1.eanc + b2.eanc;
+
+        double netShift = 0.05 * (redNet - blueNet);
+        double projRed = Math.max(0.0, redOff + (blueDef - leagueAvgAllianceScore) + netShift);
+        double projBlue = Math.max(0.0, blueOff + (redDef - leagueAvgAllianceScore) - netShift);
+
+        double margin = projRed - projBlue;
+        double redProb = 1.0 / (1.0 + Math.exp(-margin / 22.0));
+
+        return new MatchPrediction(
+            Math.round(projRed * 10.0) / 10.0,
+            Math.round(projBlue * 10.0) / 10.0,
+            Math.round(redProb * 1000.0) / 10.0,
+            Math.round((1.0 - redProb) * 1000.0) / 10.0
+        );
+    }
+
 }

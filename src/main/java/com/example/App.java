@@ -43,6 +43,7 @@ public class App extends Application {
     private TabPane mainTabPane;
     private Tab teamTab;
     private TeamProfilePane teamProfilePane;
+    
 
 
     private static final String GRAPHQL_URL = "https://" + "api.ftcscout.org" + "/graphql";
@@ -114,9 +115,11 @@ public class App extends Application {
      Tab globalTab = new Tab("Global & Regional Rankings", buildGlobalTab());
      Tab eventTab = new Tab("Event Lookup", buildEventTab());
      teamTab = new Tab("Team Profile", teamProfilePane);
-     mainTabPane.getTabs().addAll(globalTab, eventTab, teamTab);
+     Tab predictorTab = new Tab("Match Predictor", new MatchPredictorPane(globalData));
+     mainTabPane.getTabs().addAll(globalTab, eventTab, teamTab, predictorTab);
 
 
+    
         mainTabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
             if (newTab == globalTab && livePoller != null) livePoller.stop();
             else if (newTab == eventTab && livePoller != null) livePoller.play();

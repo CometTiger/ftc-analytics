@@ -79,4 +79,22 @@ public class WebBridge {
         sb.append("]");
         return sb.toString();
     }
+        @JSExport
+    public static String predictMatchJson(
+            double r1Eaoc, double r1Eadc, double r1Eanc,
+            double r2Eaoc, double r2Eadc, double r2Eanc,
+            double b1Eaoc, double b1Eadc, double b1Eanc,
+            double b2Eaoc, double b2Eadc, double b2Eanc,
+            double leagueAvgAlliance) {
+
+        CoreRatingSolver.RawTeamResult r1 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, r1Eaoc, r1Eadc, r1Eanc);
+        CoreRatingSolver.RawTeamResult r2 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, r2Eaoc, r2Eadc, r2Eanc);
+        CoreRatingSolver.RawTeamResult b1 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, b1Eaoc, b1Eadc, b1Eanc);
+        CoreRatingSolver.RawTeamResult b2 = new CoreRatingSolver.RawTeamResult(0, 0, "", "", "", 1, b2Eaoc, b2Eadc, b2Eanc);
+
+        CoreRatingSolver.MatchPrediction p = CoreRatingSolver.predictMatch(r1, r2, b1, b2, leagueAvgAlliance);
+        return "{\"redScore\":" + p.redScore + ",\"blueScore\":" + p.blueScore
+             + ",\"redWinProb\":" + p.redWinProb + ",\"blueWinProb\":" + p.blueWinProb + "}";
+    }
+
 }
