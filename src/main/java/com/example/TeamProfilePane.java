@@ -32,7 +32,7 @@ public class TeamProfilePane extends VBox {
 
 
     private final TextField teamInput = new TextField("7289");
-    private final ComboBox<Integer> seasonBox = new ComboBox<>(FXCollections.observableArrayList(2026, 2025, 2024, 2023));
+    private final ComboBox<Integer> seasonBox = new ComboBox<>(FXCollections.observableArrayList(App.getAvailableSeasons()));
     private final Label statusLbl = new Label("");
 
     private final Label teamTitleLbl = new Label("Select or search a team");
@@ -64,7 +64,7 @@ public class TeamProfilePane extends VBox {
         setPadding(new Insets(12, 4, 4, 4));
 
         // 1. Top Search & Season Bar
-        seasonBox.setValue(2026);
+        seasonBox.setValue(App.getAvailableSeasons().get(0));
         seasonBox.setOnAction(e -> loadTeamFromInput());
 
         teamInput.setPromptText("Team # (e.g. 7289)");
@@ -166,9 +166,10 @@ public class TeamProfilePane extends VBox {
 
         // Uses ONLY verified GraphQL fields from App.java
         String query = String.format(
-            "{\"query\":\"query { teamByNumber(number: %d) { name website location { city state country } events(season: %d) { eventCode event { name } awards { type placement personName } stats { ... on TeamEventStats%d { rank opr { totalPointsNp } } } } } }\"}",
-            teamNumber, season, season
-        );
+    "{\"query\":\"query { teamByNumber(number: %d) { name website location { city state country } awards(season: %d) { eventCode type placement personName event { name } } events(season: %d) { eventCode event { name } stats { ... on TeamEventStats%d { rank opr { totalPointsNp } } } } } }\"}",
+    teamNumber, season, season, season
+);
+
 
 
 
@@ -217,7 +218,7 @@ public class TeamProfilePane extends VBox {
                     List<String> eventCodes = new ArrayList<>();
                     Map<String, String> eventNames = new HashMap<>();
 
-                    if (teamObj.has("events") && !teamObj.get("events").isJsonNull()) {
+                                        if (teamObj.has("events") && !teamObj.get("events").isJsonNull()) {
                         for (JsonElement el : teamObj.getAsJsonArray("events")) {
                             JsonObject entry = el.getAsJsonObject();
                             String code = entry.get("eventCode").getAsString();
@@ -238,17 +239,25 @@ public class TeamProfilePane extends VBox {
                                 if (st.has("dpr") && !st.get("dpr").isJsonNull()) dpr = Math.round(st.getAsJsonObject("dpr").get("totalPointsNp").getAsDouble() * 10.0) / 10.0;
                             }
                             parsedEvents.add(new EventHistoryRow(code, evName, rank > 0 ? "#" + rank : "—", "—", opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0));
-                                 if (entry.has("awards") && !entry.get("awards").isJsonNull()) {
-         for (JsonElement aEl : entry.getAsJsonArray("awards")) {
-             JsonObject a = aEl.getAsJsonObject();
-             String rawType = a.has("type") && !a.get("type").isJsonNull() ? a.get("type").getAsString() : "Award";
-             int place = a.has("placement") && !a.get("placement").isJsonNull() ? a.get("placement").getAsInt() : 0;
-             String placeStr = place == 1 ? "1st Place / Winner" : (place > 0 ? place + "th Place" : "—");
-             String person = a.has("personName") && !a.get("personName").isJsonNull() ? a.get("personName").getAsString() : "";
-             parsedAwards.add(new TeamAwardRow(evName, rawType + " Award", placeStr, person));
-         }
-     }
+                        }
+                    }
 
+                    if (teamObj.has("awards") && !teamObj.get("awards").isJsonNull()) {
+                        for (JsonElement aEl : teamObj.getAsJsonArray("awards")) {
+                            JsonObject a = aEl.getAsJsonObject();
+                            String evCode = a.has("eventCode") && !a.get("eventCode").isJsonNull() ? a.get("eventCode").getAsString() : "";
+                            String awEvName = (a.has("event") && !a.get("event").isJsonNull() && a.getAsJsonObject("event").has("name"))
+                                    ? a.getAsJsonObject("event").get("name").getAsString() : evCode;
+                            String rawType = a.has("type") && !a.get("type").isJsonNull() ? a.get("type").getAsString() : "Award";
+                            int place = a.has("placement") && !a.get("placement").isJsonNull() ? a.get("placement").getAsInt() : 0;
+                            String placeStr = switch (place) {
+                                case 1 -> "1st Place / Winner";
+                                case 2 -> "2nd Place";
+                                case 3 -> "3rd Place";
+                                default -> place > 0 ? place + "th Place" : "—";
+                            };
+                            String person = a.has("personName") && !a.get("personName").isJsonNull() ? a.get("personName").getAsString() : "";
+                            parsedAwards.add(new TeamAwardRow(awEvName, rawType + " Award", placeStr, person));
                         }
                     }
 
@@ -256,7 +265,9 @@ public class TeamProfilePane extends VBox {
                         teamTitleLbl.setText(teamNumber + " — " + name);
                         teamMetaLbl.setText(metaText);
                         eventRows.setAll(parsedEvents);
+                        awardRows.setAll(parsedAwards);
                     });
+
 
                     fetchTeamMatchesAcrossEvents(teamNumber, season, eventCodes, eventNames);
                 })
@@ -266,8 +277,11 @@ public class TeamProfilePane extends VBox {
                 });
     }
 
-        private void fetchTeamMatchesAcrossEvents(int teamNumber, int season, List<String> codes, Map<String, String> eventNames) {
+            private void fetchTeamMatchesAcrossEvents(int teamNumber, int season, List<String> codes, Map<String, String> eventNames) {
         List<TeamMatchRow> collected = Collections.synchronizedList(new ArrayList<>());
+        JsonArray allSeasonMatches = new JsonArray();
+        Map<Integer, String> allSeasonTeams = Collections.synchronizedMap(new LinkedHashMap<>());
+
         java.util.concurrent.atomic.AtomicInteger maxNpScore = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicInteger wins = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicInteger losses = new java.util.concurrent.atomic.AtomicInteger(0);
@@ -284,7 +298,10 @@ public class TeamProfilePane extends VBox {
                 if (body == null || !body.trim().startsWith("[")) return;
                 JsonArray matchesArr = JsonParser.parseString(body).getAsJsonArray();
 
-                // Build a temporary team map from the event's matches so RatingEngine can solve this event
+                synchronized (allSeasonMatches) {
+                    for (JsonElement el : matchesArr) allSeasonMatches.add(el);
+                }
+
                 Map<Integer, String> eventTeams = new LinkedHashMap<>();
                 int qNum = 1, pNum = 1;
                 int evW = 0, evL = 0, evT = 0;
@@ -301,6 +318,7 @@ public class TeamProfilePane extends VBox {
                         JsonObject t = tEl.getAsJsonObject();
                         int num = t.get("teamNumber").getAsInt();
                         eventTeams.putIfAbsent(num, "Team " + num);
+                        allSeasonTeams.putIfAbsent(num, "Team " + num);
                         String al = t.get("alliance").getAsString();
                         if (num == teamNumber) teamAlliance = al;
                         if ("Red".equalsIgnoreCase(al)) red.add(String.valueOf(num));
@@ -324,7 +342,6 @@ public class TeamProfilePane extends VBox {
                     collected.add(new TeamMatchRow(eventNames.getOrDefault(code, code), label, teamAlliance, String.join(" • ", red), String.join(" • ", blue), played ? rNp + " - " + bNp : "—", outcome));
                 }
 
-                // Solve event-specific eAOC, eADC, and eANC for this team
                 List<TeamStat> solved = RatingEngine.solveOpponentAdjustedRatings(eventTeams, Collections.emptyMap(), Collections.emptyMap(), matchesArr, 0.05);
                 TeamStat teamEvStat = solved.stream().filter(s -> s.numberProperty().get() == teamNumber).findFirst().orElse(null);
 
@@ -346,13 +363,37 @@ public class TeamProfilePane extends VBox {
         }
 
         java.util.concurrent.CompletableFuture.allOf(futures.toArray(new java.util.concurrent.CompletableFuture[0]))
-                .thenRun(() -> Platform.runLater(() -> {
-                    matchRows.setAll(collected);
-                    recordVal.setText(wins.get() + "-" + losses.get() + "-" + ties.get());
-                    highScoreVal.setText(maxNpScore.get() > 0 ? String.valueOf(maxNpScore.get()) : "—");
-                    statusLbl.setText("Loaded " + collected.size() + " matches across " + codes.size() + " events");
-                }));
+                .thenRun(() -> {
+                    // If KPI cards are still "—" (historical season not in globalCache), compute them from the season's matches
+                    TeamStat seasonStat = null;
+                    if (!allSeasonMatches.isEmpty()) {
+                        List<TeamStat> seasonSolved = RatingEngine.solveOpponentAdjustedRatings(
+                                allSeasonTeams, Collections.emptyMap(), Collections.emptyMap(), allSeasonMatches, 0.15);
+                        seasonStat = seasonSolved.stream()
+                                .filter(s -> s.numberProperty().get() == teamNumber)
+                                .findFirst().orElse(null);
+                    }
+
+                    final TeamStat finalSeasonStat = seasonStat;
+                    Platform.runLater(() -> {
+                        matchRows.setAll(collected);
+                        recordVal.setText(wins.get() + "-" + losses.get() + "-" + ties.get());
+                        highScoreVal.setText(maxNpScore.get() > 0 ? String.valueOf(maxNpScore.get()) : "—");
+
+                        if (finalSeasonStat != null && "—".equals(eaocVal.getText())) {
+                            eaocVal.setText(String.valueOf(finalSeasonStat.calculatedRatingProperty().get()));
+                            eadcVal.setText(String.valueOf(finalSeasonStat.dprProperty().get()));
+                            eancVal.setText(String.valueOf(finalSeasonStat.ccwmProperty().get()));
+                            efoulVal.setText(String.valueOf(finalSeasonStat.efoulProperty().get()));
+                            sigmaVal.setText("±" + finalSeasonStat.sigmaProperty().get());
+                            breakdownVal.setText(finalSeasonStat.breakdownRateProperty().get() + "%");
+                        }
+
+                        statusLbl.setText("Loaded " + collected.size() + " matches across " + codes.size() + " events");
+                    });
+                });
     }
+
 
 
 
@@ -452,5 +493,14 @@ public class TeamProfilePane extends VBox {
          this.person = new SimpleStringProperty(person);
      }
  }
+public static List<Integer> getAvailableSeasons() {
+    java.time.LocalDate today = java.time.LocalDate.now();
+    int currentFtcSeason = (today.getMonthValue() >= 9) ? today.getYear() : today.getYear() - 1;
+    List<Integer> seasons = new ArrayList<>();
+    for (int s = currentFtcSeason; s >= 2019; s--) {
+        seasons.add(s);
+    }
+    return seasons;
+}
 
 }

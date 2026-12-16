@@ -1,9 +1,12 @@
 package com.example;
 
+import com.example.EventSimulator.ScheduledMatch;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import javafx.application.Platform;
+import javafx.beans.property.SimpleDoubleProperty;
+import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.collections.FXCollections;
@@ -18,6 +21,7 @@ import javafx.scene.shape.LineTo;
 import javafx.scene.shape.MoveTo;
 import javafx.scene.shape.Path;
 
+import java.net.URI;
 import java.util.*;
 
 public class EventDetailsPane extends TabPane {
@@ -28,8 +32,21 @@ public class EventDetailsPane extends TabPane {
     private final VBox bracketsStack = new VBox(32);
     private final Map<Integer, VBox> cardByMatchNum = new LinkedHashMap<>();
     private Map<Integer, List<MatchRow>> currentSeriesMap = new TreeMap<>();
+    private final VBox top3OutcomesBox = new VBox(8);
+    private final ObservableList<EventSimulator.TeamOddsRow> simOddsRows = FXCollections.observableArrayList();
+    private List<RatingEngine.TeamStat> latestEventRatings = Collections.emptyList();
+    private final TableView<RatingEngine.TeamStat> ratingsTable;
+    private final ObservableList<AwardPredictor.AwardContender> awardPredRows = FXCollections.observableArrayList();
+    private int currentEventSeason = App.getAvailableSeasons().get(0);
+    private String currentEventCode = "";
+    
+
+    private JsonArray latestEventMatches = new JsonArray();
+
 
         public EventDetailsPane(TableView<RatingEngine.TeamStat> ratingsTable) {
+        this.ratingsTable = ratingsTable;
+
         setTabClosingPolicy(TabClosingPolicy.UNAVAILABLE);
 
         Tab ratingsTab = new Tab("Team Ratings", ratingsTable);
@@ -53,11 +70,19 @@ public class EventDetailsPane extends TabPane {
         });
 
         Tab awardsTab = new Tab("Awards", buildAwardsTable());
-        getTabs().addAll(ratingsTab, qualsTab, playoffsTab, awardsTab);
+        Tab simTab = new Tab("Simulations", buildSimulationsTab());
+        getTabs().addAll(ratingsTab, qualsTab, playoffsTab, awardsTab, simTab);
+
+    }
+
+        public void setEventRatings(List<RatingEngine.TeamStat> ratings) {
+        this.latestEventRatings = (ratings != null) ? ratings : Collections.emptyList();
     }
 
 
+
     public void updateMatches(JsonArray matchesArr) {
+        this.latestEventMatches = matchesArr;
         qualMatches.clear();
         bracketsStack.getChildren().clear();
         connectorLayer.getChildren().clear();
@@ -505,5 +530,237 @@ public class EventDetailsPane extends TabPane {
          this.person = new SimpleStringProperty(person);
      }
  }
+      private final Label simStatusLbl = new Label("Click Simulate to run 1,000 tournament trials.");
+
+    private VBox buildSimulationsTab() {
+        Button runBtn = new Button("Simulate Event (1,000 Runs)");
+        runBtn.setOnAction(e -> runEventSimulation());
+
+        simStatusLbl.setStyle("-fx-text-fill: #7CC8FF; -fx-font-size: 12px;");
+        HBox topBar = new HBox(12, runBtn, simStatusLbl);
+        topBar.setAlignment(Pos.CENTER_LEFT);
+
+        Label title = new Label("Top 3 Most Likely Event Outcomes");
+        title.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #7CC8FF;");
+
+        TableView<EventSimulator.TeamOddsRow> table = new TableView<>(simOddsRows);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+        TableColumn<EventSimulator.TeamOddsRow, Number> cNum = new TableColumn<>("Team #");
+        cNum.setCellValueFactory(d -> new SimpleIntegerProperty(d.getValue().number));
+        cNum.setMaxWidth(95);
+
+        TableColumn<EventSimulator.TeamOddsRow, String> cName = new TableColumn<>("Team Name");
+        cName.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().name));
+
+        TableColumn<EventSimulator.TeamOddsRow, Number> cSeed = new TableColumn<>("Avg Seed");
+        cSeed.setCellValueFactory(d -> new SimpleDoubleProperty(d.getValue().avgSeed));
+        cSeed.setMaxWidth(95);
+
+        TableColumn<EventSimulator.TeamOddsRow, String> cFinals = new TableColumn<>("Finals %");
+        cFinals.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().finalsPct + "%"));
+        cFinals.setMaxWidth(95);
+
+        TableColumn<EventSimulator.TeamOddsRow, String> cWin = new TableColumn<>("Champion %");
+        cWin.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().winPct + "%"));
+        cWin.setMaxWidth(110);
+
+        table.getColumns().addAll(cNum, cName, cSeed, cFinals, cWin);
+        VBox.setVgrow(table, Priority.ALWAYS);
+
+        VBox root = new VBox(12, topBar, title, top3OutcomesBox, buildAwardPredictionsTable(), table);
+        root.setPadding(new Insets(12));
+        return root;
+    }
+
+
+         private void runEventSimulation() {
+        try {
+            List<RatingEngine.TeamStat> activeRatings = !latestEventRatings.isEmpty()
+                    ? latestEventRatings
+                    : ratingsTable.getItems();
+            if (activeRatings == null || activeRatings.isEmpty()) {
+                simStatusLbl.setText("Load an event first before simulating.");
+                return;
+            }
+            simStatusLbl.setText("Running 1,000 tournament simulations...");
+
+            List<CoreRatingSolver.RawTeamResult> rawRatings = new ArrayList<>();
+            List<Integer> teamNums = new ArrayList<>();
+            double sumEaoc = 0.0;
+
+            for (RatingEngine.TeamStat s : activeRatings) {
+                int num = s.numberProperty().get();
+                teamNums.add(num);
+                rawRatings.add(new CoreRatingSolver.RawTeamResult(
+                    s.rankProperty().get(), num, s.nameProperty().get(),
+                    s.countryProperty().get(), s.regionProperty().get(),
+                    (int) s.rawMetricProperty().get(),
+                    s.calculatedRatingProperty().get(), s.dprProperty().get(), s.ccwmProperty().get(),
+                    s.efoulProperty().get(), s.sigmaProperty().get(), s.breakdownRateProperty().get()
+                ));
+                sumEaoc += s.calculatedRatingProperty().get();
+            }
+            double avgAlliance = (sumEaoc / Math.max(1, rawRatings.size())) * 2.0;
+
+            List<EventSimulator.ScheduledMatch> sched = new ArrayList<>();
+            if (latestEventMatches != null) {
+                for (JsonElement el : latestEventMatches) {
+                    if (el == null || el.isJsonNull()) continue;
+                    JsonObject m = el.getAsJsonObject();
+                    String lvl = m.has("tournamentLevel") && !m.get("tournamentLevel").isJsonNull()
+                            ? m.get("tournamentLevel").getAsString() : "Quals";
+                    boolean played = m.has("hasBeenPlayed") && !m.get("hasBeenPlayed").isJsonNull()
+                            && m.get("hasBeenPlayed").getAsBoolean();
+
+                    List<Integer> r = new ArrayList<>(), b = new ArrayList<>();
+                    if (m.has("teams") && !m.get("teams").isJsonNull()) {
+                        for (JsonElement tEl : m.getAsJsonArray("teams")) {
+                            JsonObject t = tEl.getAsJsonObject();
+                            if (!t.has("alliance") || t.get("alliance").isJsonNull()) continue;
+                            if ("Red".equalsIgnoreCase(t.get("alliance").getAsString())) r.add(t.get("teamNumber").getAsInt());
+                            else b.add(t.get("teamNumber").getAsInt());
+                        }
+                    }
+                    double rTot = extractScoreField(m, "red", "totalPoints", "redTotalPoints");
+                    double bTot = extractScoreField(m, "blue", "totalPoints", "blueTotalPoints");
+                    double rNp = extractScoreField(m, "red", "totalPointsNp", "redTotalPointsNp");
+                    double bNp = extractScoreField(m, "blue", "totalPointsNp", "blueTotalPointsNp");
+
+                    sched.add(new EventSimulator.ScheduledMatch(
+                        "Quals".equalsIgnoreCase(lvl), played,
+                        r.stream().mapToInt(Integer::intValue).toArray(),
+                        b.stream().mapToInt(Integer::intValue).toArray(),
+                        rTot, bTot, rNp, bNp
+                    ));
+                }
+            }
+
+            if (sched.isEmpty()) {
+                sched = EventSimulator.generateRandomQualSchedule(teamNums, 6);
+            }
+
+            EventSimulator.SimulationReport report = EventSimulator.simulateEvent(rawRatings, sched, avgAlliance, 1000);
+            top3OutcomesBox.getChildren().clear();
+
+            for (EventSimulator.OutcomeSummary out : report.top3Outcomes) {
+                Label badge = new Label("#" + out.rank + "  (" + out.probability + "%)");
+                badge.setStyle("-fx-font-weight: bold; -fx-text-fill: #38BDF8; -fx-min-width: 90;");
+                Label desc = new Label("Champion: " + out.championAlliance + "   •   Finalist: " + out.finalistAlliance);
+                desc.setStyle("-fx-text-fill: #F1F5F9; -fx-font-weight: bold;");
+
+                HBox card = new HBox(12, badge, desc);
+                card.setPadding(new Insets(10, 14, 10, 14));
+                card.setStyle("-fx-background-color: #122236; -fx-border-color: #1E3A5F; -fx-border-radius: 8; -fx-background-radius: 8;");
+                top3OutcomesBox.getChildren().add(card);
+            }
+
+            simOddsRows.setAll(report.teamOdds);
+            fetchPriorAwardsAndPredict(rawRatings, teamNums);
+
+            simStatusLbl.setText("Simulated 1,000 runs across " + rawRatings.size() + " teams.");
+        } catch (Exception ex) {
+            simStatusLbl.setText("Simulation error: " + ex.getClass().getSimpleName() + " - " + ex.getMessage());
+            ex.printStackTrace();
+        }
+    }
+
+
+     private double extractScoreField(JsonObject m, String side, String nestedKey, String flatKey) {
+        if (!m.has("scores") || m.get("scores").isJsonNull()) return 0.0;
+        JsonObject sc = m.getAsJsonObject("scores");
+        if (sc.has(side) && sc.get(side).isJsonObject()) {
+            JsonObject sub = sc.getAsJsonObject(side);
+            if (sub.has(nestedKey) && !sub.get(nestedKey).isJsonNull()) {
+                return sub.get(nestedKey).getAsDouble();
+            }
+        }
+        return sc.has(flatKey) && !sc.get(flatKey).isJsonNull() ? sc.get(flatKey).getAsDouble() : 0.0;
+    }
+     private TableView<AwardPredictor.AwardContender> buildAwardPredictionsTable() {
+     TableView<AwardPredictor.AwardContender> table = new TableView<>(awardPredRows);
+     table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+     table.setPrefHeight(235);
+
+     TableColumn<AwardPredictor.AwardContender, String> cAward = new TableColumn<>("Judged Award");
+     cAward.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().awardName));
+     cAward.setMaxWidth(155);
+
+     TableColumn<AwardPredictor.AwardContender, String> cFav = new TableColumn<>("Projected Winner");
+     cFav.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().top1Team + " — " + d.getValue().top1Name));
+
+     TableColumn<AwardPredictor.AwardContender, String> cProb = new TableColumn<>("Win %");
+     cProb.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().top1Prob + "%"));
+     cProb.setMaxWidth(85);
+
+     TableColumn<AwardPredictor.AwardContender, String> cRunners = new TableColumn<>("Top Contenders (#2 & #3)");
+     cRunners.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().runnerUpSummary));
+
+     table.getColumns().addAll(cAward, cFav, cProb, cRunners);
+     return table;
+ }
+ private void fetchPriorAwardsAndPredict(List<CoreRatingSolver.RawTeamResult> rawRatings, List<Integer> teamNums) {
+     int curSeason = currentEventSeason;
+     int prevSeason = curSeason - 1;
+     StringBuilder sb = new StringBuilder("{\"query\":\"query { ");
+     for (int i = 0; i < teamNums.size(); i++) {
+         int num = teamNums.get(i);
+         sb.append(String.format("t%d: teamByNumber(number: %d) { cur: awards(season: %d) { eventCode type placement } prev: awards(season: %d) { eventCode type placement } } ",
+                 i, num, curSeason, prevSeason));
+     }
+     sb.append("}\"}");
+
+     String gqlUrl = "https://" + String.join(".", "api", "ftcscout", "org") + "/graphql";
+     java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
+             .uri(URI.create(gqlUrl))
+             .header("Content-Type", "application/json")
+             .POST(java.net.http.HttpRequest.BodyPublishers.ofString(sb.toString())).build();
+
+     java.net.http.HttpClient.newHttpClient().sendAsync(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+             .thenAccept(res -> {
+                 List<AwardPredictor.PriorAward> priors = new ArrayList<>();
+                 try {
+                     JsonObject data = com.google.gson.JsonParser.parseString(res.body()).getAsJsonObject().getAsJsonObject("data");
+                     for (int i = 0; i < teamNums.size(); i++) {
+                         int num = teamNums.get(i);
+                         JsonElement tEl = data.get("t" + i);
+                         if (tEl == null || tEl.isJsonNull()) continue;
+                         JsonObject tObj = tEl.getAsJsonObject();
+
+                         collectPriors(tObj, "cur", num, true, priors);
+                         collectPriors(tObj, "prev", num, false, priors);
+                     }
+                 } catch (Exception ignored) {}
+
+                 List<AwardPredictor.AwardContender> predicted = AwardPredictor.predictEventAwards(rawRatings, priors);
+                 Platform.runLater(() -> awardPredRows.setAll(predicted));
+             });
+ }
+
+ private void collectPriors(JsonObject tObj, String key, int teamNum, boolean isCur, List<AwardPredictor.PriorAward> out) {
+     if (!tObj.has(key) || tObj.get(key).isJsonNull()) return;
+     for (JsonElement el : tObj.getAsJsonArray(key)) {
+         JsonObject a = el.getAsJsonObject();
+         String evCode = a.has("eventCode") && !a.get("eventCode").isJsonNull() ? a.get("eventCode").getAsString() : "";
+         // Exclude the simulated event itself so predictions remain blind to the event's actual awards
+         if (isCur && evCode.equalsIgnoreCase(currentEventCode)) continue;
+         String type = a.has("type") && !a.get("type").isJsonNull() ? a.get("type").getAsString() : "";
+         int place = a.has("placement") && !a.get("placement").isJsonNull() ? a.get("placement").getAsInt() : 1;
+         out.add(new AwardPredictor.PriorAward(teamNum, type, place, isCur));
+     }
+ }
+public void setEventContext(int season, String code) {
+    this.currentEventSeason = season;
+    this.currentEventCode = (code != null) ? code : "";
+}
+public static List<Integer> getAvailableSeasons() {
+    java.time.LocalDate today = java.time.LocalDate.now();
+    int currentFtcSeason = (today.getMonthValue() >= 9) ? today.getYear() : today.getYear() - 1;
+    List<Integer> seasons = new ArrayList<>();
+    for (int s = currentFtcSeason; s >= 2019; s--) {
+        seasons.add(s);
+    }
+    return seasons;
+}
 
 }

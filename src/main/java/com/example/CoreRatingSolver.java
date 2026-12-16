@@ -5,7 +5,7 @@ import java.util.*;
 public class CoreRatingSolver {
 
     public static final double CREDIT_SHARE_BLEND = 0.45;
-    public static final double BREAKDOWN_THRESHOLD = 0.65; // Scoring below 65% of expected counts as a breakdown
+    public static final double BREAKDOWN_THRESHOLD = 0.65;
 
     public static class MatchInput {
         public final int[] redTeams;
@@ -172,70 +172,160 @@ public class CoreRatingSolver {
             dprVec = solveSparseCG(ownIndicesList, defWeights, adjOpp, nTeams, lambda);
         }
 
-        // Track evolving robot skill chronologically so season upgrades aren't flagged as breakdowns
-        double[] rollingEaoc = new double[nTeams];
-        int[] seenMatches = new int[nTeams];
-        double[] weightedSqErr = new double[nTeams];
-        double[] weightedBreakdowns = new double[nTeams];
-        double[] weightSums = new double[nTeams];
-
-        for (int r = 0; r < nRows; r++) {
-            int[] partners = ownIndicesList.get(r);
-            double oppDpr = 0.0;
-            for (int oppIdx : oppIndicesList.get(r)) oppDpr += dprVec[oppIdx];
-            double oppAdjustment = oppDpr - eventAvg;
-
-            double impliedAllianceOffense = Math.max(5.0, sOwnArr[r] - oppAdjustment);
-            for (int idx : partners) {
-                if (seenMatches[idx] == 0) {
-                    rollingEaoc[idx] = impliedAllianceOffense / partners.length;
-                }
-            }
-
-            double projOwn = 0.0;
-            for (int idx : partners) projOwn += rollingEaoc[idx];
-            double expectedMatchScore = Math.max(10.0, projOwn + oppAdjustment);
-
-            double diff = sOwnArr[r] - expectedMatchScore;
-            boolean isBreakdown = sOwnArr[r] < (BREAKDOWN_THRESHOLD * expectedMatchScore);
-
-            for (int idx : partners) {
-                int matchesAgo = Math.max(0, matchCounts[idx] - seenMatches[idx] - 1);
-                double recencyWeight = Math.pow(0.90, matchesAgo);
-
-                weightedSqErr[idx] += recencyWeight * (diff * diff);
-                if (isBreakdown) weightedBreakdowns[idx] += recencyWeight;
-                weightSums[idx] += recencyWeight;
-                seenMatches[idx]++;
-
-                if (!isBreakdown) {
-                    double share = (oprVec[idx] > 1.0) ? (oprVec[idx] / Math.max(1.0, projOwn)) : (1.0 / partners.length);
-                    double observedRobotOffense = impliedAllianceOffense * Math.min(0.85, Math.max(0.15, share));
-                    rollingEaoc[idx] = 0.75 * rollingEaoc[idx] + 0.25 * observedRobotOffense;
-                }
-            }
-        }
+        ReliabilityStats rel = computeReliabilityProfiles(
+                ownIndicesList, oppIndicesList, sOwnArr, oprVec, dprVec, matchCounts, nTeams, eventAvg);
 
         for (int i = 0; i < nTeams; i++) {
             int num = teamList.get(i);
-            int mCount = matchCounts[i];
             double opr = Math.round(oprVec[i] * 10.0) / 10.0;
             double dpr = Math.round(dprVec[i] * 10.0) / 10.0;
             double efoul = Math.round(Math.max(0.0, foulVec[i]) * 10.0) / 10.0;
-            double wSum = weightSums[i];
-            double sigma = wSum > 0 ? Math.round(Math.sqrt(weightedSqErr[i] / wSum) * 10.0) / 10.0 : 0.0;
-            double bdRate = wSum > 0 ? Math.round((weightedBreakdowns[i] * 1000.0 / wSum)) / 10.0 : 0.0;
 
             results.add(new RawTeamResult(0, num, teamNames.get(num),
                     teamCountries.getOrDefault(num, ""), teamRegions.getOrDefault(num, ""),
-                    mCount, opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0, efoul, sigma, bdRate));
+                    matchCounts[i], opr, dpr, Math.round((opr - dpr) * 10.0) / 10.0,
+                    efoul, rel.sigma[i], rel.breakdownRate[i]));
         }
 
         results.sort((a, b) -> Double.compare(b.eaoc, a.eaoc));
         for (int i = 0; i < results.size(); i++) results.get(i).rank = i + 1;
         return results;
     }
-    public static class MatchPrediction {
+
+    private static class ReliabilityStats {
+        final double[] sigma;
+        final double[] breakdownRate;
+
+        ReliabilityStats(double[] sigma, double[] breakdownRate) {
+            this.sigma = sigma;
+            this.breakdownRate = breakdownRate;
+        }
+    }
+
+    private static ReliabilityStats computeReliabilityProfiles(
+            List<int[]> ownIndicesList, List<int[]> oppIndicesList,
+            double[] sOwnArr, double[] oprVec, double[] dprVec,
+            int[] matchCounts, int nTeams, double eventAvg) {
+
+        int nRows = sOwnArr.length;
+
+        @SuppressWarnings("unchecked")
+        List<Integer>[] teamRowHistory = new List[nTeams];
+        for (int i = 0; i < nTeams; i++) teamRowHistory[i] = new ArrayList<>();
+        int[] rowPosInTeam = new int[nRows * 3];
+
+        for (int r = 0; r < nRows; r++) {
+            int[] partners = ownIndicesList.get(r);
+            for (int p = 0; p < partners.length; p++) {
+                int idx = partners[p];
+                if (p < 3) rowPosInTeam[r * 3 + p] = teamRowHistory[idx].size();
+                teamRowHistory[idx].add(r);
+            }
+        }
+
+        double[] rowPerfRatio = new double[nRows];
+        for (int r = 0; r < nRows; r++) {
+            double projOwn = 0.0;
+            for (int idx : ownIndicesList.get(r)) projOwn += oprVec[idx];
+            double oppDpr = 0.0;
+            for (int oppIdx : oppIndicesList.get(r)) oppDpr += dprVec[oppIdx];
+            rowPerfRatio[r] = sOwnArr[r] / Math.max(10.0, projOwn + (oppDpr - eventAvg));
+        }
+
+        double[] priorBdProb = new double[nTeams];
+        Arrays.fill(priorBdProb, 0.05);
+        double[] weightedSqErr = new double[nTeams];
+        double[] weightedBreakdowns = new double[nTeams];
+        double[] weightSums = new double[nTeams];
+
+        for (int blamePass = 0; blamePass < 3; blamePass++) {
+            double[] rollingEaoc = new double[nTeams];
+            int[] seenMatches = new int[nTeams];
+            Arrays.fill(weightedSqErr, 0.0);
+            Arrays.fill(weightedBreakdowns, 0.0);
+            Arrays.fill(weightSums, 0.0);
+
+            for (int r = 0; r < nRows; r++) {
+                int[] partners = ownIndicesList.get(r);
+                double oppDpr = 0.0;
+                for (int oppIdx : oppIndicesList.get(r)) oppDpr += dprVec[oppIdx];
+                double oppAdjustment = oppDpr - eventAvg;
+
+                double impliedAllianceOffense = Math.max(5.0, sOwnArr[r] - oppAdjustment);
+                for (int idx : partners) {
+                    if (seenMatches[idx] == 0) rollingEaoc[idx] = impliedAllianceOffense / partners.length;
+                }
+
+                double projOwn = 0.0;
+                for (int idx : partners) projOwn += rollingEaoc[idx];
+                double expectedMatchScore = Math.max(10.0, projOwn + oppAdjustment);
+
+                double diff = sOwnArr[r] - expectedMatchScore;
+                boolean isBreakdown = sOwnArr[r] < (BREAKDOWN_THRESHOLD * expectedMatchScore);
+
+                double[] rawBlame = new double[partners.length];
+                double sumBlame = 0.0;
+
+                for (int p = 0; p < partners.length; p++) {
+                    int idx = partners[p];
+                    double share = (projOwn > 1.0) ? (rollingEaoc[idx] / projOwn) : (1.0 / partners.length);
+
+                    double streakMult = 1.0;
+                    if (p < 3) {
+                        int histPos = rowPosInTeam[r * 3 + p];
+                        List<Integer> hist = teamRowHistory[idx];
+                        if (histPos > 0) {
+                            double prev = rowPerfRatio[hist.get(histPos - 1)];
+                            streakMult *= (prev < BREAKDOWN_THRESHOLD) ? 2.2 : (prev < 0.82 ? 1.45 : 1.0);
+                        }
+                        if (histPos + 1 < hist.size()) {
+                            double next = rowPerfRatio[hist.get(histPos + 1)];
+                            streakMult *= (next < BREAKDOWN_THRESHOLD) ? 2.2 : (next < 0.82 ? 1.45 : 1.0);
+                        }
+                    }
+
+                    rawBlame[p] = Math.max(0.05, share) * (priorBdProb[idx] + 0.02) * streakMult;
+                    sumBlame += rawBlame[p];
+                }
+
+                for (int p = 0; p < partners.length; p++) {
+                    int idx = partners[p];
+                    int matchesAgo = Math.max(0, matchCounts[idx] - seenMatches[idx] - 1);
+                    double recencyWeight = Math.pow(0.90, matchesAgo);
+                    double blameWeight = sumBlame > 0 ? (rawBlame[p] / sumBlame) : (1.0 / partners.length);
+
+                    weightedSqErr[idx] += recencyWeight * (0.35 + 0.65 * blameWeight) * (diff * diff);
+                    if (isBreakdown) weightedBreakdowns[idx] += recencyWeight * blameWeight;
+                    weightSums[idx] += recencyWeight;
+                    seenMatches[idx]++;
+
+                    if (!isBreakdown) {
+                        double targetShare = (oprVec[idx] > 1.0) ? (oprVec[idx] / Math.max(1.0, projOwn)) : (1.0 / partners.length);
+                        double observedRobotOffense = impliedAllianceOffense * Math.min(0.85, Math.max(0.15, targetShare));
+                        rollingEaoc[idx] = 0.75 * rollingEaoc[idx] + 0.25 * observedRobotOffense;
+                    }
+                }
+            }
+
+            for (int i = 0; i < nTeams; i++) {
+                if (weightSums[i] > 0) {
+                    priorBdProb[i] = Math.min(0.65, Math.max(0.01, weightedBreakdowns[i] / weightSums[i]));
+                }
+            }
+        }
+
+        double[] sigma = new double[nTeams];
+        double[] bdRate = new double[nTeams];
+        for (int i = 0; i < nTeams; i++) {
+            if (weightSums[i] > 0) {
+                sigma[i] = Math.round(Math.sqrt(weightedSqErr[i] / weightSums[i]) * 10.0) / 10.0;
+                bdRate[i] = Math.round((weightedBreakdowns[i] * 1000.0 / weightSums[i])) / 10.0;
+            }
+        }
+
+        return new ReliabilityStats(sigma, bdRate);
+    }
+public static class MatchPrediction {
         public final double redScore;
         public final double blueScore;
         public final double redFoulsAwarded;
@@ -291,7 +381,7 @@ public class CoreRatingSolver {
         double pBdB1 = Math.min(0.60, b1.breakdownRate / 100.0);
         double pBdB2 = Math.min(0.60, b2.breakdownRate / 100.0);
 
-        double breakdownLoss = 1.0 - BREAKDOWN_THRESHOLD; // Scoring 65% of expected means losing 35%
+        double breakdownLoss = 1.0 - BREAKDOWN_THRESHOLD;
 
         for (int t = 0; t < trials; t++) {
             double rScore = baseRedNp + rng.nextGaussian() * redSigma;
